@@ -52,6 +52,8 @@ public final class Client {
     var terminalFocused = true
     var state: PersistentState
     var logger: LogWriter?
+    /// True while log failures are being shown, so the lines that report them don't recurse.
+    var reportingLogErrors = false
     var shuttingDown = false
     /// Set by /quit with a message.
     public internal(set) var quitMessage: String?
@@ -302,6 +304,7 @@ public final class Client {
             // Logging is off for this server.
         } else {
             logger?.write(line, buffer: id, name: buffer.name)
+            reportLogErrors()
         }
 
         let level = activity ?? Self.defaultActivity(kind: kind, highlight: highlight, own: own)
@@ -351,6 +354,17 @@ public final class Client {
 
     func error(_ id: BufferID, _ text: String) {
         addLine(id, kind: .error, text: text)
+    }
+
+    /// Shows new log file failures in the status window. Showing one logs it too, which can
+    /// fail for the status log; that failure is picked up by the same loop, once.
+    func reportLogErrors() {
+        guard !reportingLogErrors, let logger else { return }
+        reportingLogErrors = true
+        defer { reportingLogErrors = false }
+        while let message = logger.nextError() {
+            error(.status, message)
+        }
     }
 
     // MARK: Context

@@ -379,4 +379,35 @@ extension Client {
         await client.shutdown()
         await server.stop()
     }
+
+    @Test func reportsEachLogFailureOnceInTheStatusWindow() async throws {
+        let server = try await TestIRCServer.start()
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("swirc-ro-\(UUID().uuidString)").path
+        try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o500])
+        defer {
+            try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: root)
+            try? FileManager.default.removeItem(atPath: root)
+        }
+        let (client, _) = makeClient(port: server.port, channels: ["#a"]) { config in
+            config.logging.enabled = true
+            config.logging.directory = "\(root)/logs"
+        }
+        client.start()
+        #expect(await eventually { client.servers["test"]?.channel("#a")?.joined == true })
+        client.focus(client.windows(containing: a)[0])
+        client.type("one")
+        client.type("two")
+
+        let errors = client.lines(.status).filter { $0.kind == .error }.map(\.text)
+        let day = Client.formatTime(Date(), format: "%Y-%m-%d")
+        for folder in ["@status", "test/@server", "test/#a"] {
+            let path = "\(root)/logs/\(folder)/\(day).log"
+            #expect(errors.filter { $0.contains(path) }.count == 1, "\(folder): \(errors)")
+        }
+        #expect(errors.allSatisfy { $0.hasPrefix("Cannot open log file") })
+        #expect(client.lines(a).filter(\.own).map(\.text) == ["one", "two"])
+
+        await client.shutdown()
+        await server.stop()
+    }
 }

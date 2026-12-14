@@ -9,7 +9,10 @@ final class LogWriter {
     let stripFormatting: Bool
     private var handles: [String: (handle: FileHandle, lastUsed: Date)] = [:]
     private var lastSweep = Date()
-    private(set) var lastError: String?
+    /// Files whose failure has been reported; cleared when a write to the file works again.
+    private var failedPaths: Set<String> = []
+    /// Failures not yet shown to the user, oldest first.
+    private var unreportedErrors: [String] = []
 
     init(directory: String, stripFormatting: Bool) {
         self.directory = directory
@@ -62,11 +65,23 @@ final class LogWriter {
         let data = Data((format(line) + "\n").utf8)
         do {
             try handle.write(contentsOf: data)
+            failedPaths.remove(path)
         } catch {
-            lastError = "Cannot write \(path): \(error.localizedDescription)"
+            fail(path, "Cannot write to log file \(path): \(error.localizedDescription)")
+            try? handle.close()
             handles.removeValue(forKey: path)
         }
         sweep()
+    }
+
+    /// The next failure to show the user, if any. Each file is reported once until it works again.
+    func nextError() -> String? {
+        unreportedErrors.isEmpty ? nil : unreportedErrors.removeFirst()
+    }
+
+    private func fail(_ path: String, _ message: String) {
+        guard failedPaths.insert(path).inserted else { return }
+        unreportedErrors.append(message + " (swirc keeps trying and won't repeat this message)")
     }
 
     private func handle(for path: String) -> FileHandle? {
@@ -87,7 +102,7 @@ final class LogWriter {
             handles[path] = (handle, Date())
             return handle
         } catch {
-            lastError = "Cannot open \(path): \(error.localizedDescription)"
+            fail(path, "Cannot open log file \(path): \(error.localizedDescription)")
             return nil
         }
     }
