@@ -1,0 +1,105 @@
+import Foundation
+import IRCNetwork
+import IRCProtocol
+
+/// Runtime state of one server.
+final class ServerState {
+    enum Status: Equatable {
+        case disconnected
+        case connecting
+        case registering
+        case connected
+        case waitingToReconnect(Date)
+    }
+
+    let name: String
+    var config: ServerConfig
+    var connection: ServerConnection?
+    var eventTask: Task<Void, Never>?
+    var status: Status = .disconnected
+    var secure = false
+
+    var nick: String
+    var userModes = ""
+    var isupport = ISupport()
+    var capabilities: Set<String> = []
+    var account: String?
+    var away = false
+    var ownUser: String?
+    var ownHost: String?
+    var lag: Duration?
+
+    var channels: [String: ChannelState] = [:]
+    /// Channels to join after the next registration, with keys.
+    var rejoin: [(name: String, key: String?)] = []
+    let channelList = ChannelListState()
+    /// NAMES output to print (only for /names the user ran).
+    var printNames: Set<String> = []
+
+    /// Watched nicks currently online here: folded nick -> display `nick!user@host`.
+    var notifyOnline: [String: String] = [:]
+    var notifyInitialSyncUntil: Date?
+    /// Watched nicks whose first online/offline answer has not arrived since registering.
+    var notifyAwaitingInitial: Set<String> = []
+    var isonTask: Task<Void, Never>?
+    var registeredAt: Date?
+    var ctcpReplies: [Date] = []
+    var userRequestedDisconnect = false
+
+    init(config: ServerConfig, nick: String) {
+        self.name = config.name
+        self.config = config
+        self.nick = nick
+    }
+
+    var casemapping: Casemapping { isupport.casemapping }
+    func fold(_ name: String) -> String { isupport.casemapping.fold(name) }
+    func isMe(_ nick: String) -> Bool { fold(nick) == fold(self.nick) }
+
+    var isConnected: Bool { status == .connected }
+
+    func channel(_ name: String) -> ChannelState? { channels[fold(name)] }
+
+    /// Display name of the network (ISUPPORT NETWORK or the config name).
+    var networkName: String { isupport.network ?? name }
+
+    /// Bytes available for the text of a PRIVMSG to `target`, leaving room for the
+    /// `:nick!user@host PRIVMSG target :` prefix the server adds when relaying.
+    func messageBudget(target: String, command: String = "PRIVMSG") -> Int {
+        let user = ownUser ?? String(repeating: "u", count: 10)
+        let host = ownHost ?? String(repeating: "h", count: 63)
+        let overhead = 1 + nick.utf8.count + 1 + user.utf8.count + 1 + host.utf8.count
+            + 1 + command.utf8.count + 1 + target.utf8.count + 2 + 2
+        return max(64, 512 - overhead)
+    }
+}
+
+/// Things saved between runs that are changed with commands (`/notify add`, `/ignore`).
+struct PersistentState: Codable, Equatable {
+    var notifyAdded: [String] = []
+    var notifyRemoved: [String] = []
+    var ignores: [String] = []
+
+    static var defaultPath: String {
+        let env = ProcessInfo.processInfo.environment
+        let base = env["XDG_STATE_HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? (NSHomeDirectory() + "/.local/state")
+        return base + "/swirc/state.json"
+    }
+
+    static func load(path: String) -> PersistentState {
+        guard let data = FileManager.default.contents(atPath: path),
+              let state = try? JSONDecoder().decode(PersistentState.self, from: data) else { return PersistentState() }
+        return state
+    }
+
+    func save(path: String) {
+        let url = URL(fileURLWithPath: path)
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
+                                                 attributes: [.posixPermissions: 0o700])
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(self) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+}
