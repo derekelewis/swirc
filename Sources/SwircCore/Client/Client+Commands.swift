@@ -389,6 +389,7 @@ extension Client {
         }
         info(out, "Keys: Alt-1..9/0 and Alt-q..o windows 1-19, Ctrl-N/Ctrl-P next/previous window, Alt-A next active window,")
         info(out, "      Ctrl-X cycle targets in a merged window, PgUp/PgDn scroll, Esc back to the bottom, Tab completes,")
+        info(out, "      Shift-PgUp/PgDn or the mouse wheel over the nick list scroll the nick list,")
         info(out, "      Ctrl-B/C/_/]/V/O insert bold/color/underline/italic/reverse/reset, Ctrl-Z suspends, Ctrl-L redraws.")
     }
 

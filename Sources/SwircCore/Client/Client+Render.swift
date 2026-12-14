@@ -123,6 +123,7 @@ extension Client {
 
     func drawPane(_ window: Window, into grid: inout Grid, top: Int, height: Int, width: Int) {
         window.viewHeight = height
+        window.nicklistColumn = nil
         if case .channelList(let serverName)? = window.activeTarget, let server = servers[serverName] {
             drawChannelList(server.channelList, into: &grid, top: top, height: height, width: width)
             return
@@ -146,7 +147,13 @@ extension Client {
             for row in top..<(top + height) {
                 grid.put("│", row: row, column: x, style: Theme.separator)
             }
-            drawNicklist(channel, server: server, into: &grid, top: top, height: height, left: x + 1, width: width - x - 1)
+            if window.nicklistChannel != window.activeTarget {
+                window.nicklistChannel = window.activeTarget
+                window.nicklistOffset = 0
+            }
+            window.nicklistColumn = x + 1
+            drawNicklist(channel, server: server, window: window, into: &grid, top: top, height: height,
+                         left: x + 1, width: width - x - 1)
         }
     }
 
@@ -187,17 +194,33 @@ extension Client {
         }
     }
 
-    func drawNicklist(_ channel: ChannelState, server: ServerState, into grid: inout Grid, top: Int, height: Int, left: Int, width: Int) {
+    /// The nick list beside a channel, scrolled by `window.nicklistOffset`. When names are
+    /// hidden above or below, the first or last row says how many.
+    func drawNicklist(_ channel: ChannelState, server: ServerState, window: Window, into grid: inout Grid,
+                      top: Int, height: Int, left: Int, width: Int) {
         let members = channel.sortedMembers(isupport: server.isupport)
         let ops = members.filter { m in m.prefixes.contains { "~&@".contains($0) } }.count
         grid.write(CharWidth.truncate("\(members.count) users, \(ops) ops", to: width), row: top, column: left, style: Theme.dim)
         let rows = height - 1
+        window.nicklistRows = max(0, rows)
         guard rows > 0 else { return }
-        let overflow = members.count > rows
-        let shown = overflow ? rows - 1 : members.count
+
+        // Scrolled to the end, the names fill every row below the "above" line.
+        let offset = members.count > rows ? min(max(0, window.nicklistOffset), members.count - max(1, rows - 1)) : 0
+        window.nicklistOffset = offset
+        var firstRow = top + 1
+        var slots = rows
+        if offset > 0 {
+            grid.write("\u{2191} \(offset) more", row: firstRow, column: left, style: Theme.dim, limit: left + width)
+            firstRow += 1
+            slots -= 1
+        }
+        let remaining = members.count - offset
+        if remaining > slots, slots > 0 { slots -= 1 }
+        let shown = max(0, min(slots, remaining))
         for i in 0..<shown {
-            let member = members[i]
-            let row = top + 1 + i
+            let member = members[offset + i]
+            let row = firstRow + i
             var column = left
             if let symbol = member.prefixes.first {
                 column = grid.put(symbol, row: row, column: column, style: Theme.prefixStyle(symbol), limit: left + width)
@@ -207,8 +230,8 @@ extension Client {
             let style = member.away ? Theme.awayNick : Theme.nickStyle(member.nick, casemapping: server.casemapping)
             grid.write(member.nick, row: row, column: column, style: style, limit: left + width)
         }
-        if overflow {
-            grid.write("+\(members.count - shown) more", row: top + rows, column: left, style: Theme.dim, limit: left + width)
+        if remaining > shown, rows > 1 {
+            grid.write("\u{2193} \(remaining - shown) more", row: top + rows, column: left, style: Theme.dim, limit: left + width)
         }
     }
 

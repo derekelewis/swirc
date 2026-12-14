@@ -219,6 +219,14 @@ final class Window {
     var layoutWidth = 80
     /// Body height of the last layout, used for page scrolling.
     var viewHeight = 20
+    /// Names scrolled past at the top of the nick list.
+    var nicklistOffset = 0
+    /// The channel whose nick list was drawn last; another channel starts at the top.
+    var nicklistChannel: BufferID?
+    /// First column of the nick list in the last layout, or nil when none was drawn.
+    var nicklistColumn: Int?
+    /// Rows the nick list had for names in the last layout.
+    var nicklistRows = 0
 
     init(id: Int, name: String?, buffers: [BufferID], patterns: [BufferPattern], isStatus: Bool, capacity: Int) {
         self.id = id

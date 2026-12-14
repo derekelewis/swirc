@@ -21,9 +21,11 @@ extension Client {
             handleKey(press)
         case .paste(let text):
             handlePaste(text)
-        case .mouseWheel(let up, let row, _):
+        case .mouseWheel(let up, let row, let column):
             let window = paneWindow(atRow: row) ?? focusedWindow
-            if case .channelList? = window.activeTarget, window === focusedWindow {
+            if let start = window.nicklistColumn, column >= start {
+                scrollNicklist(window, by: up ? -3 : 3)
+            } else if case .channelList? = window.activeTarget, window === focusedWindow {
                 moveListSelection(up ? -3 : 3)
             } else {
                 scroll(window, by: up ? 3 : -3)
@@ -95,13 +97,17 @@ extension Client {
         case .right where m == .alt:
             cycleWindow(1)
             return true
-        case .pageUp:
+        case .pageUp, .pageDown:
             if case .channelList? = currentTarget, m.isEmpty { return false }
-            scroll(focusedWindow, by: max(1, focusedWindow.viewHeight - 2))
-            return true
-        case .pageDown:
-            if case .channelList? = currentTarget, m.isEmpty { return false }
-            scroll(focusedWindow, by: -max(1, focusedWindow.viewHeight - 2))
+            let up = press.key == .pageUp
+            if m == .shift, focusedWindow.nicklistColumn != nil {
+                // Shift pages the nick list when there is one.
+                let page = max(1, focusedWindow.nicklistRows - 2)
+                scrollNicklist(focusedWindow, by: up ? -page : page)
+            } else {
+                let page = max(1, focusedWindow.viewHeight - 2)
+                scroll(focusedWindow, by: up ? page : -page)
+            }
             return true
         case .home where m == .control:
             scroll(focusedWindow, by: Int.max / 2)
@@ -177,6 +183,12 @@ extension Client {
     func scroll(_ window: Window, by rows: Int) {
         window.scrollOffset = max(0, window.scrollOffset &+ rows)
         if window.scrollOffset == 0 { window.unseenWhileScrolled = 0 }
+        environment.requestRender()
+    }
+
+    /// Moves the nick list by `rows` names (positive is down); drawing clamps it.
+    func scrollNicklist(_ window: Window, by rows: Int) {
+        window.nicklistOffset = max(0, window.nicklistOffset &+ rows)
         environment.requestRender()
     }
 

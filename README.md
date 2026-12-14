@@ -142,6 +142,7 @@ goes to, and `Ctrl-X` moves to the next one.
 | `Alt-A` | the window that most needs attention |
 | `Ctrl-X` | next target in a merged window; next server in the status window |
 | `PgUp`, `PgDn`, mouse wheel | scroll back and forward |
+| `Shift-PgUp`, `Shift-PgDn`, mouse wheel over the nick list | scroll the nick list |
 | `Esc`, `Ctrl-G`, `Ctrl-End` | back to the newest lines |
 | `Tab`, `Shift-Tab` | complete nicks, channels and commands; press again to cycle |
 | `↑`, `↓` | input history (move the selection in the channel list) |
@@ -151,6 +152,10 @@ goes to, and `Ctrl-X` moves to the next one.
 | `Ctrl-A`, `Ctrl-E`, `Ctrl-K`, `Ctrl-U`, `Ctrl-W`, `Ctrl-Y`, `Alt-B`, `Alt-F` | Emacs-style editing |
 | `Ctrl-L` | redraw the screen |
 | `Ctrl-Z` | suspend to the shell |
+
+On a Mac keyboard `PgUp` and `PgDn` are `Fn-↑` and `Fn-↓`. If a key does nothing, run
+`swirc --show-keys` in the same terminal: it prints what the terminal sends for each key, scroll
+or paste and how swirc reads it (`q` quits).
 
 Pasting several lines asks first: `Enter` sends them, `Esc` cancels, `E` keeps only the
 first line in the input for editing.

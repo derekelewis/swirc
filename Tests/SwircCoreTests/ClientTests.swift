@@ -325,4 +325,58 @@ extension Client {
         #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
         await server.stop()
     }
+
+    @Test func nicklistScrollsWithShiftPageKeysAndTheWheel() async throws {
+        let server = try await TestIRCServer.start()
+        let (client, _) = makeClient(port: server.port)
+        client.start()
+        #expect(await eventually { client.servers["test"]?.channel("#b")?.joined == true })
+        let channel = try #require(client.servers["test"]?.channel("#a"))
+        for i in 0..<40 {
+            let nick = String(format: "user%02d", i)
+            channel.members[nick] = Member(nick: nick, prefixes: "")
+        }
+        channel.invalidateSort()
+        let windowA = try #require(client.windows(containing: a).first)
+        client.focus(windowA)
+
+        // 100x12: the nick list starts at column 84 with a header on row 1 and names on rows 2 to 9.
+        func nicklist() -> [String] { client.screen(width: 100, height: 12)[1...9].map { String($0.dropFirst(84)).trimmingCharacters(in: .whitespaces) } }
+        var list = nicklist()
+        #expect(list[0] == "41 users, 1 ops")
+        #expect(list[1] == "@me")
+        #expect(list[8] == "\u{2193} 34 more")
+
+        client.handleInput(.key(KeyPress(.pageDown, .shift)))
+        list = nicklist()
+        #expect(list[1] == "\u{2191} 6 more")
+        #expect(list[2] == "user05")
+        #expect(list[8] == "\u{2193} 29 more")
+        #expect(windowA.scrollOffset == 0)
+
+        client.handleInput(.mouseWheel(up: false, row: 5, column: 90))
+        #expect(nicklist()[2] == "user08")
+        // The wheel over the messages leaves the nick list alone.
+        client.handleInput(.mouseWheel(up: false, row: 5, column: 10))
+        #expect(nicklist()[2] == "user08")
+
+        // The end of the list shows the last names with nothing below.
+        for _ in 0..<10 { client.handleInput(.key(KeyPress(.pageDown, .shift))) }
+        list = nicklist()
+        #expect(list[1] == "\u{2191} 34 more")
+        #expect(list[8] == "user39")
+
+        client.handleInput(.mouseWheel(up: true, row: 5, column: 90))
+        #expect(nicklist()[1] == "\u{2191} 31 more")
+
+        // Each window keeps its own place, like its scrollback.
+        let windowB = try #require(client.windows(containing: b).first)
+        client.focus(windowB)
+        #expect(nicklist()[1] == "@me")
+        client.focus(windowA)
+        #expect(nicklist()[1] == "\u{2191} 31 more")
+
+        await client.shutdown()
+        await server.stop()
+    }
 }

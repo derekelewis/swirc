@@ -276,3 +276,68 @@ public struct KeyDecoder: Sendable {
             .replacingOccurrences(of: "\r", with: "\n")
     }
 }
+
+// MARK: - Descriptions
+
+extension Key: CustomStringConvertible {
+    public var description: String {
+        switch self {
+        case .character(" "): return "Space"
+        case .character(let c): return String(c)
+        case .enter: return "Enter"
+        case .tab: return "Tab"
+        case .backTab: return "Shift-Tab"
+        case .backspace: return "Backspace"
+        case .delete: return "Delete"
+        case .insert: return "Insert"
+        case .escape: return "Esc"
+        case .up: return "Up"
+        case .down: return "Down"
+        case .left: return "Left"
+        case .right: return "Right"
+        case .home: return "Home"
+        case .end: return "End"
+        case .pageUp: return "PgUp"
+        case .pageDown: return "PgDn"
+        case .function(let n): return "F\(n)"
+        }
+    }
+}
+
+extension KeyPress: CustomStringConvertible {
+    /// Such as `Ctrl-Shift-PgUp`.
+    public var description: String {
+        var text = ""
+        if modifiers.contains(.control) { text += "Ctrl-" }
+        if modifiers.contains(.alt) { text += "Alt-" }
+        if modifiers.contains(.shift) { text += "Shift-" }
+        return text + key.description
+    }
+}
+
+extension InputEvent: CustomStringConvertible {
+    public var description: String {
+        switch self {
+        case .key(let press): return press.description
+        case .paste(let text): return "paste of \(text.count) characters"
+        case .mouseWheel(let up, let row, let column): return "wheel \(up ? "up" : "down") at row \(row + 1), column \(column + 1)"
+        case .focus(let focused): return focused ? "focus in" : "focus out"
+        }
+    }
+}
+
+extension KeyDecoder {
+    /// Raw input bytes as readable text: `\e` for ESC, `\xNN` for other control bytes.
+    public static func describeBytes(_ bytes: [UInt8]) -> String {
+        var text = ""
+        for byte in bytes {
+            switch byte {
+            case 0x1B: text += "\\e"
+            case UInt8(ascii: "\\"): text += "\\\\"
+            case 0x20..<0x7F: text.append(Character(Unicode.Scalar(byte)))
+            default: text += "\\x" + (byte < 0x10 ? "0" : "") + String(byte, radix: 16, uppercase: true)
+            }
+        }
+        return text
+    }
+}

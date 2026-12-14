@@ -27,9 +27,21 @@ struct Swirc: AsyncParsableCommand {
     @Flag(name: [.customShort("n"), .long], help: "Do not connect to servers at startup.")
     var noConnect = false
 
+    @Flag(name: .long, help: "Show what the terminal sends for each key, scroll or paste, then exit with q.")
+    var showKeys = false
+
     mutating func run() async throws {
         if sampleConfig {
             print(Config.sample, terminator: "")
+            return
+        }
+
+        if showKeys {
+            guard Terminal.isInteractive else {
+                FileHandle.standardError.write(Data("swirc: needs a terminal on standard input and output\n".utf8))
+                throw ExitCode(1)
+            }
+            try await showKeyEvents()
             return
         }
 
@@ -77,4 +89,23 @@ struct Swirc: AsyncParsableCommand {
 func runApp(config: Config, autoconnect: Bool) async throws -> Int32 {
     let runner = AppRunner()
     return try await runner.run(config: config, autoconnect: autoconnect)
+}
+
+/// Prints the raw bytes the terminal sends and how swirc reads them, in the same modes the
+/// client uses, so key and mouse problems in a particular terminal can be seen directly.
+@MainActor
+func showKeyEvents() async throws {
+    let terminal = Terminal()
+    try terminal.start()
+    defer { terminal.restore() }
+    terminal.write("swirc key viewer. Press keys, scroll or paste to see what this terminal sends.\r\n")
+    terminal.write("Press q or Ctrl-C to quit.\r\n\r\n")
+    let reader = InputReader()
+    var decoder = KeyDecoder()
+    for await chunk in reader.chunks {
+        let events = decoder.feed(chunk)
+        let read = events.isEmpty ? "(nothing yet)" : events.map(\.description).joined(separator: ", ")
+        terminal.write("\(KeyDecoder.describeBytes(chunk))  ->  \(read)\r\n")
+        if events.contains(.key(KeyPress(.character("q")))) || events.contains(.key(.ctrl("c"))) { break }
+    }
 }

@@ -149,6 +149,14 @@ import Testing
         #expect(d.feed([bytes[1]]) == [.key(KeyPress(.character("é")))])
     }
 
+    @Test func describesKeysAndBytes() {
+        #expect(keys("\u{1B}[5;2~").map(\.description) == ["Shift-PgUp"])
+        #expect(keys("\u{1B}[1;7A").map(\.description) == ["Ctrl-Alt-Up"])
+        #expect(keys(" \u{03}").map(\.description) == ["Space", "Ctrl-c"])
+        #expect(keys("\u{1B}[<65;3;2M").map(\.description) == ["wheel down at row 2, column 3"])
+        #expect(KeyDecoder.describeBytes(Array("\u{1B}[5~a\\\u{7F}".utf8)) == "\\e[5~a\\\\\\x7F")
+    }
+
     @Test func bracketedPaste() {
         var d = KeyDecoder()
         let start = d.feed(Array("x\u{1B}[200~line one\r\nline".utf8))
