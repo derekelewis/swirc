@@ -1,0 +1,160 @@
+import Dispatch
+import Foundation
+import TerminalUI
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
+/// Runs the full-screen client: terminal setup, input, signals, drawing and shutdown.
+@MainActor
+public final class AppRunner {
+    private let terminal = Terminal()
+    private let renderer = Renderer()
+    private var client: Client?
+    private var renderScheduled = false
+    private var signalSources: [DispatchSourceSignal] = []
+    private var quitContinuation: CheckedContinuation<Int32, Never>?
+    private var pendingExit: Int32?
+    private var lastMinute = ""
+
+    public init() {}
+
+    /// Runs until the user quits; returns the exit code.
+    public func run(config: Config, autoconnect: Bool = true) async throws -> Int32 {
+        var environment = ClientEnvironment()
+        environment.writeToTerminal = { [unowned self] text in self.terminal.write(text) }
+        environment.requestRender = { [unowned self] in self.scheduleRender() }
+        environment.invalidateScreen = { [unowned self] in
+            self.renderer.invalidate()
+            self.renderNow()
+        }
+        environment.quit = { [unowned self] code in self.finish(code) }
+        environment.suspend = { [unowned self] in self.suspend() }
+
+        try terminal.start()
+        let client = Client(config: config, environment: environment)
+        self.client = client
+        installSignalHandlers()
+        client.start(autoconnect: autoconnect)
+        renderNow()
+
+        let reader = InputReader()
+        let inputTask = Task { @MainActor [unowned self] in
+            var decoder = KeyDecoder()
+            for await chunk in reader.chunks {
+                for event in decoder.feed(chunk) {
+                    client.handleInput(event)
+                }
+            }
+            self.finish(0) // standard input closed
+        }
+        let clockTask = Task { @MainActor [unowned self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                // Redraw when the clock or a reconnect countdown changes.
+                let minute = Client.formatTime(Date(), format: "%H:%M")
+                if minute != self.lastMinute || client.hasCountdown {
+                    self.lastMinute = minute
+                    self.scheduleRender()
+                }
+            }
+        }
+
+        let code: Int32
+        if let pendingExit {
+            code = pendingExit
+        } else {
+            code = await withCheckedContinuation { quitContinuation = $0 }
+        }
+        clockTask.cancel()
+        inputTask.cancel()
+        renderNow()
+        await client.shutdown(message: client.quitMessage)
+        for source in signalSources { source.cancel() }
+        terminal.restore()
+        return code
+    }
+
+    private func finish(_ code: Int32) {
+        if let continuation = quitContinuation {
+            quitContinuation = nil
+            continuation.resume(returning: code)
+        } else if pendingExit == nil {
+            pendingExit = code
+        }
+    }
+
+    // MARK: Drawing
+
+    private func scheduleRender() {
+        guard !renderScheduled else { return }
+        renderScheduled = true
+        Task { @MainActor [weak self] in
+            // Coalesce bursts (a netsplit, a long /LIST) into one frame.
+            try? await Task.sleep(for: .milliseconds(10))
+            guard let self else { return }
+            self.renderScheduled = false
+            self.renderNow()
+        }
+    }
+
+    private func renderNow() {
+        guard let client else { return }
+        let size = terminal.size()
+        var grid = Grid(width: size.columns, height: size.rows)
+        let cursor = client.draw(into: &grid)
+        terminal.write(renderer.render(grid, cursor: cursor))
+    }
+
+    // MARK: Signals and suspend
+
+    private func installSignalHandlers() {
+        let handlers: [(Int32, @MainActor (AppRunner) -> Void)] = [
+            (SIGWINCH, { runner in
+                runner.renderer.invalidate()
+                runner.renderNow()
+            }),
+            (SIGTERM, { $0.finish(0) }),
+            (SIGHUP, { $0.finish(0) }),
+            (SIGINT, { $0.finish(0) }),
+            (SIGCONT, { runner in
+                // Resumed by the shell after a stop we did not start (kill -STOP).
+                try? runner.terminal.resume()
+                runner.renderer.invalidate()
+                runner.renderNow()
+            }),
+        ]
+        for (number, action) in handlers {
+            signal(number, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: number, queue: .main)
+            source.setEventHandler { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    action(self)
+                }
+            }
+            source.resume()
+            signalSources.append(source)
+        }
+        // A broken pipe on a server socket must not kill the client.
+        signal(SIGPIPE, SIG_IGN)
+    }
+
+    private func suspend() {
+        terminal.restore()
+        // Stops the process until the shell resumes it with SIGCONT.
+        raise(SIGTSTP)
+        try? terminal.resume()
+        renderer.invalidate()
+        renderNow()
+    }
+}
+
+extension Client {
+    /// True while a server is counting down to a reconnect (the bars show seconds).
+    var hasCountdown: Bool {
+        servers.values.contains { if case .waitingToReconnect = $0.status { return true } else { return false } }
+    }
+}

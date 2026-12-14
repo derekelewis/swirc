@@ -1,0 +1,359 @@
+import Foundation
+import IRCProtocol
+
+/// A fixed-capacity buffer that drops its oldest elements.
+struct Ring<Element> {
+    private var storage: [Element?]
+    private var start = 0
+    private(set) var count = 0
+    let capacity: Int
+
+    init(capacity: Int) {
+        self.capacity = max(1, capacity)
+        storage = Array(repeating: nil, count: self.capacity)
+    }
+
+    mutating func append(_ element: Element) {
+        if count < capacity {
+            storage[(start + count) % capacity] = element
+            count += 1
+        } else {
+            storage[start] = element
+            start = (start + 1) % capacity
+        }
+    }
+
+    mutating func removeAll() {
+        storage = Array(repeating: nil, count: capacity)
+        start = 0
+        count = 0
+    }
+
+    /// Element `index` counted from the oldest.
+    subscript(index: Int) -> Element {
+        storage[(start + index) % capacity]!
+    }
+
+    var last: Element? { count == 0 ? nil : self[count - 1] }
+    var isEmpty: Bool { count == 0 }
+
+    var elements: [Element] { (0..<count).map { self[$0] } }
+}
+
+/// Identifies a buffer. Channel and query names are stored case-folded with the server's casemapping.
+public enum BufferID: Hashable, Sendable, CustomStringConvertible {
+    case status
+    case server(String)
+    case channel(server: String, name: String)
+    case query(server: String, nick: String)
+    case channelList(server: String)
+
+    public var server: String? {
+        switch self {
+        case .status: return nil
+        case .server(let s), .channelList(let s): return s
+        case .channel(let s, _), .query(let s, _): return s
+        }
+    }
+
+    public var isChannel: Bool { if case .channel = self { return true } else { return false } }
+    public var isQuery: Bool { if case .query = self { return true } else { return false } }
+    public var isList: Bool { if case .channelList = self { return true } else { return false } }
+    /// Channels and queries accept typed text.
+    public var acceptsMessages: Bool { isChannel || isQuery }
+
+    public var description: String {
+        switch self {
+        case .status: return "status"
+        case .server(let s): return "server:\(s)"
+        case .channel(let s, let n): return "channel:\(s)/\(n)"
+        case .query(let s, let n): return "query:\(s)/\(n)"
+        case .channelList(let s): return "list:\(s)"
+        }
+    }
+}
+
+/// How much attention a window needs, in increasing order.
+public enum Activity: Int, Comparable, Sendable {
+    case none = 0
+    /// Joins, parts, mode changes.
+    case events
+    /// Ordinary messages.
+    case messages
+    /// Mentions of your nick, highlight words and private messages.
+    case highlight
+
+    public static func < (lhs: Activity, rhs: Activity) -> Bool { lhs.rawValue < rhs.rawValue }
+}
+
+public enum LineKind: Sendable, Equatable {
+    case message
+    case action
+    case notice
+    case join, part, quit, nick, kick, mode, topic
+    case info
+    case error
+    case notify
+    /// A copy of a highlight shown in the status window.
+    case highlightCopy
+}
+
+/// One line of scrollback.
+final class Line {
+    let seq: Int
+    let time: Date
+    let timestamp: String
+    let kind: LineKind
+    /// Sender nick for messages, actions and notices.
+    let nick: String?
+    /// Sender's channel membership symbol, if any.
+    let prefix: String
+    /// Text with mIRC formatting codes.
+    let text: String
+    let highlight: Bool
+    let own: Bool
+    let source: BufferID
+    /// Label for merged windows (`#swift` or `libera/#swift`).
+    let label: String
+
+    // Layout cache, keyed by width and whether the label is shown.
+    var cachedWidth = -1
+    var cachedLabeled = false
+    var cachedRows: [[StyledChar]] = []
+
+    init(seq: Int, time: Date, timestamp: String, kind: LineKind, nick: String?, prefix: String, text: String,
+         highlight: Bool, own: Bool, source: BufferID, label: String) {
+        self.seq = seq
+        self.time = time
+        self.timestamp = timestamp
+        self.kind = kind
+        self.nick = nick
+        self.prefix = prefix
+        self.text = text
+        self.highlight = highlight
+        self.own = own
+        self.source = source
+        self.label = label
+    }
+}
+
+final class Buffer {
+    let id: BufferID
+    var name: String
+    var lines: Ring<Line>
+
+    init(id: BufferID, name: String, capacity: Int) {
+        self.id = id
+        self.name = name
+        self.lines = Ring(capacity: capacity)
+    }
+}
+
+/// `kind:server/name` patterns used by configured windows.
+public struct BufferPattern: Sendable, Equatable {
+    public enum Kind: String, Sendable { case channel, query, server, status, list, any }
+    public var kind: Kind
+    public var server: String
+    public var name: String
+
+    /// Parses `channel:libera/#swift`, `query:*/*`, `server:libera`, `status`, `*:libera/*`.
+    public init?(parsing text: String) {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        if trimmed == "status" {
+            kind = .status; server = "*"; name = "*"
+            return
+        }
+        guard let colon = trimmed.firstIndex(of: ":") else { return nil }
+        let kindText = String(trimmed[..<colon]).lowercased()
+        let rest = String(trimmed[trimmed.index(after: colon)...])
+        guard let kind = kindText == "*" ? .any : Kind(rawValue: kindText), !rest.isEmpty else { return nil }
+        self.kind = kind
+        if kind == .server || kind == .list {
+            server = rest
+            name = "*"
+            return
+        }
+        guard let slash = rest.firstIndex(of: "/") else {
+            server = rest
+            name = "*"
+            return
+        }
+        server = String(rest[..<slash])
+        name = String(rest[rest.index(after: slash)...])
+        if server.isEmpty || name.isEmpty { return nil }
+    }
+
+    public func matches(_ id: BufferID, displayName: String) -> Bool {
+        switch (kind, id) {
+        case (.status, .status): return true
+        case (.server, .server(let s)), (.any, .server(let s)):
+            return Glob.match(server, s)
+        case (.list, .channelList(let s)):
+            return Glob.match(server, s)
+        case (.channel, .channel(let s, _)), (.query, .query(let s, _)), (.any, .channel(let s, _)), (.any, .query(let s, _)):
+            return Glob.match(server, s) && Glob.match(name, displayName)
+        default:
+            return false
+        }
+    }
+}
+
+final class Window {
+    let id: Int
+    var name: String?
+    /// Buffers listed explicitly (an automatic window holds exactly one).
+    var buffers: [BufferID]
+    var patterns: [BufferPattern]
+    let isStatus: Bool
+    /// Where typed text goes.
+    var activeTarget: BufferID?
+    /// The server used for commands in windows without a channel or query target.
+    var server: String?
+    var lines: Ring<Line>
+    /// Rows scrolled up from the bottom.
+    var scrollOffset = 0
+    var unseenWhileScrolled = 0
+    var activity: Activity = .none
+    var nicklistVisible: Bool?
+    /// Text width of the last layout, used to keep a scrolled view steady.
+    var layoutWidth = 80
+    /// Body height of the last layout, used for page scrolling.
+    var viewHeight = 20
+
+    init(id: Int, name: String?, buffers: [BufferID], patterns: [BufferPattern], isStatus: Bool, capacity: Int) {
+        self.id = id
+        self.name = name
+        self.buffers = buffers
+        self.patterns = patterns
+        self.isStatus = isStatus
+        self.lines = Ring(capacity: capacity)
+        self.activeTarget = buffers.first
+    }
+
+    /// True for configured windows that can show several buffers.
+    var isMerged: Bool { !patterns.isEmpty || buffers.count > 1 }
+
+    func contains(_ id: BufferID, displayName: String) -> Bool {
+        if isStatus {
+            switch id {
+            case .status, .server: return true
+            default: break
+            }
+        }
+        if buffers.contains(id) { return true }
+        return patterns.contains { $0.matches(id, displayName: displayName) }
+    }
+}
+
+/// A visible region showing one window.
+struct Pane {
+    var windowID: Int
+}
+
+/// A channel member.
+struct Member {
+    var nick: String
+    /// Membership symbols, highest rank first (`@+`).
+    var prefixes: String
+    var user: String?
+    var host: String?
+    var account: String?
+    var away = false
+    var lastSpoke: Date?
+
+    var highestPrefix: String { prefixes.first.map(String.init) ?? "" }
+}
+
+final class ChannelState {
+    var name: String
+    var topic: String?
+    var topicSetBy: String?
+    var topicTime: Date?
+    var modes: String = ""
+    var members: [String: Member] = [:]
+    var joined = false
+    /// NAMES replies after joining replace the member list; this tracks a refresh in progress.
+    var receivingNames = false
+    /// Set from our JOIN until the first end of NAMES.
+    var syncing = false
+    var key: String?
+    private var sortedCache: [Member]?
+
+    init(name: String) {
+        self.name = name
+    }
+
+    func invalidateSort() { sortedCache = nil }
+
+    func sortedMembers(isupport: ISupport) -> [Member] {
+        if let sortedCache { return sortedCache }
+        let casemapping = isupport.casemapping
+        let sorted = members.values.sorted { a, b in
+            let ra = a.prefixes.first.flatMap { isupport.rank(ofSymbol: $0) } ?? Int.max
+            let rb = b.prefixes.first.flatMap { isupport.rank(ofSymbol: $0) } ?? Int.max
+            if ra != rb { return ra < rb }
+            return casemapping.fold(a.nick) < casemapping.fold(b.nick)
+        }
+        sortedCache = sorted
+        return sorted
+    }
+}
+
+struct ListEntry {
+    var name: String
+    var users: Int
+    var topic: String
+    var searchText: String
+}
+
+/// State of the /LIST browser for one server.
+final class ChannelListState {
+    enum Sort: String { case users, name }
+    var entries: [ListEntry] = []
+    var receiving = false
+    var sort: Sort = .users
+    var filter = ""
+    var minUsers = 0
+    var maxUsers: Int?
+    var selected = 0
+    var scroll = 0
+    private(set) var view: [Int] = []
+    private var dirty = true
+
+    func markDirty() { dirty = true }
+
+    func reset() {
+        entries.removeAll()
+        selected = 0
+        scroll = 0
+        dirty = true
+    }
+
+    func add(name: String, users: Int, topic: String) {
+        let plain = IRCFormatting.strip(topic)
+        entries.append(ListEntry(name: name, users: users, topic: topic, searchText: (name + " " + plain).lowercased()))
+        dirty = true
+    }
+
+    /// Indices into `entries` after filtering and sorting.
+    func visibleEntries() -> [Int] {
+        guard dirty else { return view }
+        let needle = filter.lowercased()
+        var indices = entries.indices.filter { i in
+            let e = entries[i]
+            if e.users < minUsers { return false }
+            if let maxUsers, e.users > maxUsers { return false }
+            return needle.isEmpty || e.searchText.contains(needle)
+        }
+        switch sort {
+        case .users:
+            indices.sort { entries[$0].users != entries[$1].users ? entries[$0].users > entries[$1].users : entries[$0].name.lowercased() < entries[$1].name.lowercased() }
+        case .name:
+            indices.sort { entries[$0].name.lowercased() < entries[$1].name.lowercased() }
+        }
+        view = indices
+        dirty = false
+        selected = min(selected, max(0, view.count - 1))
+        return view
+    }
+}

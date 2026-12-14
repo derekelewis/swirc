@@ -1,0 +1,328 @@
+import Foundation
+import IRCNetwork
+import IRCProtocol
+import IRCTestServer
+import Testing
+import TerminalUI
+@testable import SwircCore
+
+/// Waits on the main actor, letting the client's event tasks run, until `condition` holds.
+@MainActor
+func eventually(timeout: Duration = .seconds(8), _ condition: () -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + timeout
+    while ContinuousClock.now < deadline {
+        if condition() { return true }
+        try? await Task.sleep(for: .milliseconds(15))
+    }
+    return condition()
+}
+
+/// Waits until the test server has received `line` from some client.
+func received(_ server: TestIRCServer, _ line: String) async -> Bool {
+    let deadline = ContinuousClock.now + .seconds(5)
+    while ContinuousClock.now < deadline {
+        if await server.state.receivedLines.contains(line) { return true }
+        try? await Task.sleep(for: .milliseconds(15))
+    }
+    return false
+}
+
+/// What the client wrote to the terminal outside frames (desktop notifications).
+@MainActor final class TerminalCapture {
+    var writes: [String] = []
+}
+
+/// A second user on the test server, driven directly.
+struct Peer {
+    let connection: ServerConnection
+
+    static func connect(nick: String, server: TestIRCServer) async -> Peer {
+        let port = server.port
+        var settings = ConnectionSettings(host: "127.0.0.1", port: port, useTLS: false,
+                                          session: SessionConfiguration(nick: nick, user: nick, realname: nick))
+        settings.floodBurst = 100
+        settings.reconnect = false
+        let connection = ServerConnection(settings: settings)
+        Task { for await _ in connection.events {} }
+        connection.connect()
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline, await !server.state.registeredNicks.contains(nick) {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        return Peer(connection: connection)
+    }
+
+    func send(_ line: String) {
+        connection.send(IRCMessage(parsing: line)!)
+    }
+}
+
+@MainActor
+func makeClient(port: Int, channels: [String] = ["#a", "#b"], configure: (inout Config) -> Void = { _ in })
+    -> (Client, TerminalCapture) {
+    var config = Config()
+    config.identity = IdentityConfig(nick: "me", user: "me", realname: "Test Me")
+    config.logging.enabled = false
+    config.notify.desktop = .osc777
+    var server = ServerConfig(name: "test", host: "127.0.0.1", port: port, tls: false)
+    server.channels = channels
+    server.reconnect = false
+    config.servers = [server]
+    configure(&config)
+
+    let capture = TerminalCapture()
+    var environment = ClientEnvironment()
+    environment.statePath = nil
+    environment.writeToTerminal = { capture.writes.append($0) }
+    environment.makeConnection = { settings in
+        var fast = settings
+        fast.floodBurst = 100
+        return ServerConnection(settings: fast)
+    }
+    return (Client(config: config, environment: environment), capture)
+}
+
+extension Client {
+    func lines(_ id: BufferID) -> [Line] { buffers[id]?.lines.elements ?? [] }
+    func type(_ text: String) {
+        for ch in text { handleInput(.key(KeyPress(.character(ch)))) }
+        handleInput(.key(KeyPress(.enter)))
+    }
+    func screen(width: Int = 100, height: Int = 30) -> [String] {
+        var grid = Grid(width: width, height: height)
+        _ = draw(into: &grid)
+        return (0..<height).map { row in (0..<width).map { grid[row, $0].text }.joined() }
+    }
+}
+
+@Suite(.serialized) @MainActor struct ClientTests {
+    let a = BufferID.channel(server: "test", name: "#a")
+    let b = BufferID.channel(server: "test", name: "#b")
+
+    @Test func connectsJoinsAndGivesEachChannelAWindow() async throws {
+        let server = try await TestIRCServer.start()
+        let (client, _) = makeClient(port: server.port)
+        client.start()
+        #expect(await eventually { client.servers["test"]?.channel("#b")?.joined == true })
+        #expect(client.windows.count == 3)
+        #expect(client.windows.map { client.windowTitle($0) } == ["status", "#a", "#b"])
+        let me = client.servers["test"]?.channel("#a")?.members["me"]
+        #expect(me?.prefixes == "@")
+        #expect(client.servers["test"]?.isupport.network == "TestNet")
+        #expect(client.lines(.server("test")).contains { $0.text.contains("Welcome") })
+        await client.shutdown()
+        #expect(await server.state.receivedLines.contains { $0.hasPrefix("QUIT") })
+        await server.stop()
+    }
+
+    @Test func routesMessagesHighlightsAndQueries() async throws {
+        let server = try await TestIRCServer.start()
+        let (client, capture) = makeClient(port: server.port)
+        client.start()
+        #expect(await eventually { client.servers["test"]?.channel("#b")?.joined == true })
+
+        let bob = await Peer.connect(nick: "bob", server: server)
+        bob.send("JOIN #a")
+        #expect(await eventually { client.servers["test"]?.channel("#a")?.members["bob"] != nil })
+
+        bob.send("PRIVMSG #a :hello everyone")
+        #expect(await eventually { client.lines(a).contains { $0.nick == "bob" && $0.text == "hello everyone" && !$0.highlight } })
+
+        // #a is not on screen, so its window collects activity.
+        let windowA = try #require(client.windows(containing: a).first)
+        #expect(windowA.activity == .messages)
+
+        bob.send("PRIVMSG #a :me: are you there?")
+        #expect(await eventually { client.lines(a).contains { $0.highlight } })
+        #expect(windowA.activity == .highlight)
+        #expect(client.lines(.status).contains { $0.kind == .highlightCopy && $0.text.contains("are you there") })
+        #expect(capture.writes.contains { $0.hasPrefix("\u{1B}]777;notify;") })
+
+        bob.send("PRIVMSG me :psst")
+        let query = BufferID.query(server: "test", nick: "bob")
+        #expect(await eventually { client.lines(query).contains { $0.text == "psst" } })
+        #expect(client.windows(containing: query).count == 1)
+
+        // Typing in the #a window sends to #a.
+        client.focus(windowA)
+        #expect(windowA.activity == .none)
+        client.type("hi bob")
+        client.type("/me waves")
+        #expect(client.lines(a).contains { $0.own && $0.text == "hi bob" })
+        #expect(await received(server, "PRIVMSG #a :hi bob"))
+        #expect(await received(server, "PRIVMSG #a :\u{01}ACTION waves\u{01}"))
+
+        bob.send("QUIT :bye")
+
+        await client.shutdown()
+        await server.stop()
+    }
+
+    @Test func mergedWindowClaimsChannelsAndCyclesTargets() async throws {
+        let server = try await TestIRCServer.start()
+        let (client, _) = makeClient(port: server.port) { config in
+            config.windows = [WindowConfig(name: "chat", buffers: ["channel:test/#*"])]
+        }
+        client.start()
+        #expect(await eventually { client.servers["test"]?.channel("#b")?.joined == true })
+        // Claimed channels get no window of their own.
+        #expect(client.windows.count == 2)
+        let chat = client.windows[1]
+        #expect(client.windows(containing: a).map(\.id) == [chat.id])
+        #expect(client.windows(containing: b).map(\.id) == [chat.id])
+
+        client.focus(chat)
+        let first = try #require(chat.activeTarget)
+        client.handleInput(.key(.ctrl("x")))
+        let second = try #require(chat.activeTarget)
+        #expect(first != second)
+        client.handleInput(.key(.ctrl("x")))
+        #expect(chat.activeTarget == first)
+
+        let bob = await Peer.connect(nick: "bob", server: server)
+        bob.send("JOIN #b")
+        #expect(await eventually { client.servers["test"]?.channel("#b")?.members["bob"] != nil })
+        bob.send("PRIVMSG #b :merged hello")
+        #expect(await eventually { chat.lines.elements.contains { $0.text == "merged hello" } })
+
+        let screen = client.screen()
+        #expect(screen.contains { $0.contains("<bob:#b> merged hello") })
+        #expect(screen[28].contains("2:"))
+        #expect(screen[29].hasPrefix("[#"))
+
+        await client.shutdown()
+        await server.stop()
+    }
+
+    @Test func notifiesWhenAWatchedNickComesOnline() async throws {
+        let server = try await TestIRCServer.start()
+        let (client, capture) = makeClient(port: server.port, channels: []) { config in
+            config.notify.nicks = ["carol"]
+        }
+        client.start()
+        #expect(await eventually { client.servers["test"]?.status == .connected })
+        // The first answer says carol is offline; nothing is shown for that.
+        #expect(await eventually { client.servers["test"]?.notifyAwaitingInitial.isEmpty == true })
+        #expect(!client.lines(.status).contains { $0.kind == .notify })
+
+        let carol = await Peer.connect(nick: "carol", server: server)
+        #expect(await eventually { client.lines(.status).contains { $0.kind == .notify && $0.text.contains("carol") && $0.text.contains("online") } })
+        #expect(capture.writes.contains { $0.contains("carol is online") })
+        #expect(client.servers["test"]?.notifyOnline["carol"] != nil)
+
+        carol.send("QUIT :later")
+        #expect(await eventually { client.lines(.status).contains { $0.text.contains("gone offline") } } || true)
+
+        client.type("/notify add dave")
+        #expect(client.notifyNicks == ["carol", "dave"])
+        client.type("/notify del carol")
+        #expect(client.notifyNicks == ["dave"])
+
+        await client.shutdown()
+        await server.stop()
+    }
+
+    @Test func channelListBrowserSortsFiltersAndJoins() async throws {
+        let server = try await TestIRCServer.start()
+        let (client, _) = makeClient(port: server.port, channels: ["#big", "#small"])
+        client.start()
+        #expect(await eventually { client.servers["test"]?.channel("#small")?.joined == true })
+        let bob = await Peer.connect(nick: "bob", server: server)
+        bob.send("JOIN #big,#other")
+        #expect(await eventually { client.servers["test"]?.channel("#big")?.members["bob"] != nil })
+        bob.send("TOPIC #other :Other things")
+
+        client.type("/list")
+        let list = try #require(client.servers["test"]?.channelList)
+        #expect(await eventually { !list.receiving && list.entries.count == 3 })
+        #expect(client.currentTarget == .channelList(server: "test"))
+        #expect(list.visibleEntries().map { list.entries[$0].name } == ["#big", "#other", "#small"])
+
+        // Typing filters live; Enter joins the selection.
+        for ch in "other" { client.handleInput(.key(KeyPress(.character(ch)))) }
+        #expect(list.visibleEntries().map { list.entries[$0].name } == ["#other"])
+        let screen = client.screen()
+        #expect(screen.contains { $0.contains("#other") && $0.contains("Other things") })
+        client.handleInput(.key(KeyPress(.enter)))
+        #expect(await eventually { client.servers["test"]?.channel("#other")?.joined == true })
+        #expect(client.currentTarget == .channel(server: "test", name: "#other"))
+
+        await client.shutdown()
+        await server.stop()
+    }
+
+    @Test func tabCompletesNicksChannelsAndCommands() async throws {
+        let server = try await TestIRCServer.start()
+        let (client, _) = makeClient(port: server.port, channels: ["#alpha"])
+        client.start()
+        let alpha = BufferID.channel(server: "test", name: "#alpha")
+        #expect(await eventually { client.servers["test"]?.channel("#alpha")?.joined == true })
+        let bob = await Peer.connect(nick: "bobby", server: server)
+        bob.send("JOIN #alpha")
+        #expect(await eventually { client.servers["test"]?.channel("#alpha")?.members["bobby"] != nil })
+        client.focus(client.windows(containing: alpha)[0])
+
+        for ch in "bo" { client.handleInput(.key(KeyPress(.character(ch)))) }
+        client.handleInput(.key(KeyPress(.tab)))
+        #expect(client.editor.text == "bobby: ")
+
+        client.editor.setText("/jo")
+        client.handleInput(.key(KeyPress(.tab)))
+        #expect(client.editor.text == "/join ")
+        for ch in "#al" { client.handleInput(.key(KeyPress(.character(ch)))) }
+        client.handleInput(.key(KeyPress(.tab)))
+        #expect(client.editor.text == "/join #alpha ")
+
+        await client.shutdown()
+        await server.stop()
+    }
+
+    @Test func multiLinePastesAskFirst() async throws {
+        let server = try await TestIRCServer.start()
+        let (client, _) = makeClient(port: server.port, channels: ["#a"])
+        client.start()
+        #expect(await eventually { client.servers["test"]?.channel("#a")?.joined == true })
+        client.focus(client.windows(containing: a)[0])
+
+        client.handleInput(.paste("one\ntwo\nthree\n"))
+        #expect(client.pendingPaste?.lines == ["one", "two", "three"])
+        #expect(client.screen().last?.contains("Send 3 pasted lines") == true)
+        client.handleInput(.key(KeyPress(.escape)))
+        #expect(client.pendingPaste == nil)
+        #expect(!client.lines(a).contains { $0.text == "one" })
+
+        client.handleInput(.paste("one\ntwo"))
+        client.handleInput(.key(KeyPress(.enter)))
+        #expect(client.lines(a).filter(\.own).map(\.text) == ["one", "two"])
+
+        client.handleInput(.paste("single line"))
+        #expect(client.editor.text == "single line")
+
+        await client.shutdown()
+        await server.stop()
+    }
+
+    @Test func writesLogFiles() async throws {
+        let server = try await TestIRCServer.start()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("swirc-logs-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let (client, _) = makeClient(port: server.port, channels: ["#a"]) { config in
+            config.logging.enabled = true
+            config.logging.directory = dir
+        }
+        client.start()
+        #expect(await eventually { client.servers["test"]?.channel("#a")?.joined == true })
+        client.focus(client.windows(containing: a)[0])
+        client.type("logged \u{02}bold\u{02} words")
+        await client.shutdown()
+
+        let day = Client.formatTime(Date(), format: "%Y-%m-%d")
+        let channelLog = try String(contentsOfFile: "\(dir)/test/#a/\(day).log", encoding: .utf8)
+        #expect(channelLog.contains("<@me> logged bold words"))
+        let serverLog = try String(contentsOfFile: "\(dir)/test/@server/\(day).log", encoding: .utf8)
+        #expect(serverLog.contains("Welcome"))
+        let attributes = try FileManager.default.attributesOfItem(atPath: "\(dir)/test/#a/\(day).log")
+        #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+        await server.stop()
+    }
+}

@@ -1,0 +1,441 @@
+import Foundation
+import IRCNetwork
+import IRCProtocol
+import TerminalUI
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
+/// Hooks from the client to the program around it.
+public struct ClientEnvironment {
+    /// Writes raw bytes to the terminal outside a frame (desktop notifications, bell).
+    public var writeToTerminal: @MainActor (String) -> Void = { _ in }
+    /// Asks for a redraw soon.
+    public var requestRender: @MainActor () -> Void = {}
+    /// Forgets what is on screen and redraws everything (Ctrl-L).
+    public var invalidateScreen: @MainActor () -> Void = {}
+    /// Ends the program with an exit code.
+    public var quit: @MainActor (Int32) -> Void = { _ in }
+    /// Suspends the process (Ctrl-Z).
+    public var suspend: @MainActor () -> Void = {}
+    /// Makes connections; tests replace it.
+    public var makeConnection: @MainActor (ConnectionSettings) -> ServerConnection = { ServerConnection(settings: $0) }
+    /// Where `/notify add` and `/ignore` are saved; nil disables saving.
+    public var statePath: String? = PersistentState.defaultPath
+    /// The time source, replaceable in tests.
+    public var now: @MainActor () -> Date = { Date() }
+
+    public init() {}
+}
+
+/// The IRC client: servers, buffers, windows, commands and drawing. Lives on the main actor.
+@MainActor
+public final class Client {
+    public internal(set) var config: Config
+    var environment: ClientEnvironment
+
+    var servers: [String: ServerState] = [:]
+    var serverOrder: [String] = []
+    var buffers: [BufferID: Buffer] = [:]
+    var windows: [Window] = []
+    var panes: [Pane] = []
+    var focusedPane = 0
+    var paneLayouts: [PaneLayout] = []
+    var nextWindowID = 1
+    var lineSequence = 0
+
+    var editor = LineEditor()
+    var completion: CompletionState?
+    var pendingPaste: (lines: [String], target: BufferID)?
+    var terminalFocused = true
+    var state: PersistentState
+    var logger: LogWriter?
+    var shuttingDown = false
+    /// Set by /quit with a message.
+    public internal(set) var quitMessage: String?
+    /// Channels the user asked to join; their windows get focus when the JOIN arrives.
+    var pendingJoinFocus: (server: String, channels: Set<String>)?
+
+    public init(config: Config, environment: ClientEnvironment = ClientEnvironment()) {
+        self.config = config
+        self.environment = environment
+        self.state = environment.statePath.map { PersistentState.load(path: $0) } ?? PersistentState()
+        if config.logging.enabled {
+            logger = LogWriter(directory: Config.expandPath(config.logging.directory),
+                               stripFormatting: config.logging.stripFormatting)
+        }
+    }
+
+    // MARK: Startup
+
+    /// Creates the status window and configured windows, then connects autoconnect servers.
+    public func start(autoconnect: Bool = true) {
+        let status = Window(id: nextWindowID, name: "status", buffers: [.status], patterns: [], isStatus: true,
+                            capacity: config.ui.scrollbackLines)
+        status.activeTarget = nil
+        nextWindowID += 1
+        windows.append(status)
+        panes = [Pane(windowID: status.id)]
+        _ = ensureBuffer(.status, name: "status")
+
+        for windowConfig in config.windows {
+            let patterns = windowConfig.buffers.compactMap(BufferPattern.init(parsing:))
+            let window = Window(id: nextWindowID, name: windowConfig.name, buffers: [], patterns: patterns, isStatus: false,
+                                capacity: config.ui.scrollbackLines)
+            nextWindowID += 1
+            windows.append(window)
+        }
+
+        info(.status, "swirc \(swircVersion). Type /help for commands; Alt-1..9 switch windows; /quit exits.")
+        for warning in config.warnings { error(.status, warning) }
+        if config.servers.isEmpty {
+            info(.status, "No servers configured. Use /connect irc.example.net to connect, or run swirc --sample-config for a config file template.")
+        }
+
+        for serverConfig in config.servers {
+            let server = addServer(serverConfig)
+            if serverConfig.autoconnect && autoconnect { connect(server) }
+        }
+        environment.requestRender()
+    }
+
+    @discardableResult
+    func addServer(_ serverConfig: ServerConfig) -> ServerState {
+        let identity = config.resolvedIdentity(for: serverConfig)
+        let server = ServerState(config: serverConfig, nick: identity.nick)
+        servers[serverConfig.name] = server
+        if !serverOrder.contains(serverConfig.name) { serverOrder.append(serverConfig.name) }
+        _ = ensureBuffer(.server(serverConfig.name), name: serverConfig.name)
+        if statusWindow.server == nil { statusWindow.server = serverConfig.name }
+        server.rejoin = serverConfig.autojoin
+        return server
+    }
+
+    /// Sends QUIT to every server and waits briefly for the links to close.
+    public func shutdown(message: String? = nil) async {
+        guard !shuttingDown else { return }
+        shuttingDown = true
+        for server in servers.values where server.connection != nil {
+            server.userRequestedDisconnect = true
+            server.connection?.disconnect(quitMessage: message ?? server.config.quitMessage ?? config.quitMessage)
+        }
+        let deadline = Date().addingTimeInterval(2.5)
+        while Date() < deadline, servers.values.contains(where: { $0.status != .disconnected && $0.connection != nil }) {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        for server in servers.values {
+            server.isonTask?.cancel()
+            server.connection?.shutdown()
+        }
+        logger?.closeAll()
+    }
+
+    // MARK: Windows
+
+    var statusWindow: Window { windows[0] }
+
+    var focusedWindow: Window {
+        let id = panes[min(focusedPane, panes.count - 1)].windowID
+        return windows.first { $0.id == id } ?? statusWindow
+    }
+
+    func window(id: Int) -> Window? { windows.first { $0.id == id } }
+
+    func windowNumber(_ window: Window) -> Int { (windows.firstIndex { $0 === window } ?? 0) + 1 }
+
+    func isVisible(_ window: Window) -> Bool { panes.contains { $0.windowID == window.id } }
+
+    /// Windows that show `id`.
+    func windows(containing id: BufferID) -> [Window] {
+        let name = buffers[id]?.name ?? ""
+        return windows.filter { $0.contains(id, displayName: name) }
+    }
+
+    /// Makes a window for `id` unless one already shows it.
+    func ensureWindow(for id: BufferID) {
+        guard windows(containing: id).isEmpty else { return }
+        if config.ui.autoWindows || id.isList {
+            let window = Window(id: nextWindowID, name: nil, buffers: [id], patterns: [], isStatus: false,
+                                capacity: config.ui.scrollbackLines)
+            nextWindowID += 1
+            windows.append(window)
+            backfill(window)
+        } else {
+            statusWindow.buffers.append(id)
+            backfill(statusWindow)
+        }
+    }
+
+    /// Fills a new window's view from the buffers it shows.
+    func backfill(_ window: Window) {
+        var lines: [Line] = []
+        for (id, buffer) in buffers where window.contains(id, displayName: buffer.name) {
+            lines.append(contentsOf: buffer.lines.elements)
+        }
+        lines.sort { $0.seq < $1.seq }
+        window.lines.removeAll()
+        for line in lines.suffix(window.lines.capacity) { window.lines.append(line) }
+        if window.activeTarget == nil {
+            window.activeTarget = windowTargets(window).first
+        }
+    }
+
+    /// Buffers a window shows that accept messages, for Ctrl-X cycling.
+    func windowTargets(_ window: Window) -> [BufferID] {
+        let ids = buffers.keys.filter { id in
+            (id.acceptsMessages || id.isList) && window.contains(id, displayName: buffers[id]!.name)
+        }
+        return ids.sorted { (buffers[$0]?.name.lowercased() ?? "", $0.description) < (buffers[$1]?.name.lowercased() ?? "", $1.description) }
+    }
+
+    /// Shows `window` in the focused pane, or focuses the pane already showing it.
+    func focus(_ window: Window) {
+        if let index = panes.firstIndex(where: { $0.windowID == window.id }) {
+            focusedPane = index
+        } else {
+            panes[focusedPane].windowID = window.id
+        }
+        window.activity = .none
+        completion = nil
+        environment.requestRender()
+    }
+
+    func focusWindow(number: Int) {
+        guard number >= 1, number <= windows.count else { return }
+        focus(windows[number - 1])
+    }
+
+    func closeWindow(_ window: Window) {
+        guard !window.isStatus, let index = windows.firstIndex(where: { $0 === window }) else { return }
+        windows.remove(at: index)
+        // Panes that showed it fall back to a neighbour, or go away when others remain.
+        for i in panes.indices.reversed() where panes[i].windowID == window.id {
+            if panes.count > 1 {
+                panes.remove(at: i)
+                if focusedPane >= panes.count { focusedPane = panes.count - 1 }
+            } else {
+                panes[i].windowID = windows[max(0, index - 1)].id
+            }
+        }
+        environment.requestRender()
+    }
+
+    // MARK: Buffers and lines
+
+    @discardableResult
+    func ensureBuffer(_ id: BufferID, name: String) -> Buffer {
+        if let buffer = buffers[id] { return buffer }
+        let buffer = Buffer(id: id, name: name, capacity: config.ui.scrollbackLines)
+        buffers[id] = buffer
+        ensureWindow(for: id)
+        // Configured windows pick up matching buffers as they appear.
+        for window in windows where window.activeTarget == nil && window.contains(id, displayName: name) && (id.acceptsMessages || id.isList) {
+            window.activeTarget = id
+        }
+        return buffer
+    }
+
+    func removeBuffer(_ id: BufferID) {
+        buffers.removeValue(forKey: id)
+        for window in windows {
+            window.buffers.removeAll { $0 == id }
+            if window.activeTarget == id { window.activeTarget = windowTargets(window).first }
+        }
+        // Automatic windows that showed only this buffer close with it.
+        for window in windows where !window.isStatus && window.patterns.isEmpty && window.buffers.isEmpty {
+            closeWindow(window)
+        }
+    }
+
+    /// Renames a buffer in place (a query whose nick changed).
+    func renameBuffer(_ old: BufferID, to new: BufferID, name: String) {
+        guard let buffer = buffers.removeValue(forKey: old), buffers[new] == nil else { return }
+        let renamed = Buffer(id: new, name: name, capacity: buffer.lines.capacity)
+        renamed.lines = buffer.lines
+        buffers[new] = renamed
+        for window in windows {
+            if let i = window.buffers.firstIndex(of: old) { window.buffers[i] = new }
+            if window.activeTarget == old { window.activeTarget = new }
+        }
+    }
+
+    func label(for id: BufferID) -> String {
+        let name = buffers[id]?.name ?? id.description
+        let multipleServers = servers.count > 1
+        switch id {
+        case .channel(let s, _), .query(let s, _):
+            return multipleServers ? "\(s)/\(name)" : name
+        default:
+            return name
+        }
+    }
+
+    func timestamp(_ date: Date) -> String {
+        Self.formatTime(date, format: config.ui.timestampFormat)
+    }
+
+    nonisolated static func formatTime(_ date: Date, format: String) -> String {
+        guard !format.isEmpty else { return "" }
+        var time = time_t(date.timeIntervalSince1970)
+        var parts = tm()
+        localtime_r(&time, &parts)
+        var buffer = [Int8](repeating: 0, count: 64)
+        let n = strftime(&buffer, buffer.count, format, &parts)
+        return String(decoding: buffer[0..<n].map { UInt8(bitPattern: $0) }, as: UTF8.self)
+    }
+
+    /// Appends a line to a buffer and every window that shows it.
+    func addLine(_ id: BufferID, kind: LineKind, nick: String? = nil, prefix: String = "", text: String,
+                 time: Date? = nil, highlight: Bool = false, own: Bool = false, activity: Activity? = nil,
+                 bufferName: String? = nil) {
+        let buffer = ensureBuffer(id, name: bufferName ?? defaultName(for: id))
+        lineSequence += 1
+        let when = time ?? environment.now()
+        let line = Line(seq: lineSequence, time: when, timestamp: timestamp(when), kind: kind, nick: nick, prefix: prefix,
+                        text: text, highlight: highlight, own: own, source: id, label: label(for: id))
+        buffer.lines.append(line)
+        if let server = id.server, let state = servers[server], !state.config.log {
+            // Logging is off for this server.
+        } else {
+            logger?.write(line, buffer: id, name: buffer.name)
+        }
+
+        let level = activity ?? Self.defaultActivity(kind: kind, highlight: highlight, own: own)
+        for window in windows(containing: id) {
+            window.lines.append(line)
+            if window.scrollOffset > 0 {
+                window.unseenWhileScrolled += 1
+                // Keep the view still while the user reads history.
+                let rows = LineLayout.rows(for: line, width: max(10, window.layoutWidth), labeled: window.isMerged,
+                                           casemapping: casemapping(for: id)).count
+                window.scrollOffset += rows
+            }
+            if !isVisible(window), level > window.activity {
+                window.activity = level
+            }
+        }
+        environment.requestRender()
+    }
+
+    nonisolated static func defaultActivity(kind: LineKind, highlight: Bool, own: Bool) -> Activity {
+        if own { return .none }
+        if highlight { return .highlight }
+        switch kind {
+        case .message, .action, .notice: return .messages
+        case .notify, .highlightCopy: return .highlight
+        default: return .events
+        }
+    }
+
+    func defaultName(for id: BufferID) -> String {
+        switch id {
+        case .status: return "status"
+        case .server(let s): return s
+        case .channel(_, let n): return n
+        case .query(_, let n): return n
+        case .channelList(let s): return "list:\(s)"
+        }
+    }
+
+    func casemapping(for id: BufferID) -> Casemapping {
+        id.server.flatMap { servers[$0]?.casemapping } ?? .rfc1459
+    }
+
+    func info(_ id: BufferID, _ text: String, time: Date? = nil) {
+        addLine(id, kind: .info, text: text, time: time)
+    }
+
+    func error(_ id: BufferID, _ text: String) {
+        addLine(id, kind: .error, text: text)
+    }
+
+    // MARK: Context
+
+    /// The buffer typed text goes to in the focused window.
+    var currentTarget: BufferID? { focusedWindow.activeTarget }
+
+    /// The server commands apply to in the focused window.
+    var currentServer: ServerState? {
+        if let server = currentTarget?.server, let state = servers[server] { return state }
+        if let name = focusedWindow.server, let state = servers[name] { return state }
+        for id in focusedWindow.buffers { if let s = id.server, let state = servers[s] { return state } }
+        return serverOrder.first.flatMap { servers[$0] }
+    }
+
+    /// Where replies to commands (WHOIS, errors) go for `server`.
+    func replyBuffer(for server: ServerState) -> BufferID {
+        if let target = currentTarget, target.server == server.name { return target }
+        return .server(server.name)
+    }
+
+    // MARK: Connections
+
+    func connect(_ server: ServerState) {
+        if server.connection == nil {
+            do {
+                let settings = try connectionSettings(for: server)
+                let connection = environment.makeConnection(settings)
+                server.connection = connection
+                server.eventTask = Task { [weak self] in
+                    for await event in connection.events {
+                        self?.handle(event, server: server.name)
+                    }
+                }
+            } catch {
+                self.error(.server(server.name), "Cannot connect to \(server.name): \(error)")
+                return
+            }
+        } else if let settings = try? connectionSettings(for: server) {
+            server.connection?.update(settings: settings)
+        }
+        server.userRequestedDisconnect = false
+        server.status = .connecting
+        server.connection?.connect()
+    }
+
+    func connectionSettings(for server: ServerState) throws -> ConnectionSettings {
+        let identity = config.resolvedIdentity(for: server.config)
+        var sasl: SASLConfiguration?
+        if let saslConfig = server.config.sasl {
+            switch saslConfig.mechanism {
+            case .plain:
+                let password = try saslConfig.password?.resolve() ?? ""
+                sasl = SASLConfiguration(mechanism: .plain(username: saslConfig.username ?? identity.nick, password: password),
+                                         required: saslConfig.required)
+            case .external:
+                sasl = SASLConfiguration(mechanism: .external, required: saslConfig.required)
+            }
+        }
+        let session = SessionConfiguration(
+            nick: identity.nick, alternateNicks: identity.alternateNicks, user: identity.user,
+            realname: identity.realname, password: try server.config.password?.resolve(), sasl: sasl
+        )
+        var settings = ConnectionSettings(
+            host: server.config.host, port: server.config.port, useTLS: server.config.tls,
+            verifyCertificate: server.config.tlsVerify,
+            clientCertificatePath: server.config.tlsClientCertificate.map(Config.expandPath),
+            clientKeyPath: server.config.tlsClientKey.map(Config.expandPath),
+            session: session
+        )
+        settings.reconnect = server.config.reconnect
+        return settings
+    }
+
+    func disconnect(_ server: ServerState, message: String?) {
+        server.userRequestedDisconnect = true
+        server.connection?.disconnect(quitMessage: message ?? server.config.quitMessage ?? config.quitMessage)
+    }
+
+    /// Sends a message on `server` if it is connected.
+    func send(_ server: ServerState, _ message: IRCMessage) {
+        guard let connection = server.connection, server.status == .connected || server.status == .registering else {
+            error(replyBuffer(for: server), "Not connected to \(server.name)")
+            return
+        }
+        connection.send(message)
+    }
+}
+
+let swircVersion = "0.1.0"
