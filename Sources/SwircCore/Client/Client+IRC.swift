@@ -377,8 +377,13 @@ extension Client {
             buffers[id]?.name = name
             addLine(id, kind: .join, text: "You have joined \u{02}\(name)\u{02}", time: time, activity: Activity.none)
             if !existed, let pending = pendingJoinFocus, pending.server == server.name, pending.channels.contains(key) {
-                if let window = windows(containing: id).first { focus(window) }
+                if let window = windows(containing: id).first {
+                    window.activeTarget = id
+                    focus(window)
+                }
             }
+            channel.modesRequested = false
+            requestModesForVisibleChannels()
             return
         }
         guard let channel = server.channels[key] else { return }
@@ -519,6 +524,19 @@ extension Client {
         addLine(channelID(server, target), kind: .mode, text: "mode/\(channel.name) [\(description)] by \u{02}\(setter)\u{02}", time: time)
     }
 
+    /// Asks for the modes of channels on screen once per join (MODE #channel -> 324), so the
+    /// status bar can show them without querying every autojoined channel at connect time.
+    func requestModesForVisibleChannels() {
+        for pane in panes {
+            guard let window = window(id: pane.windowID), case .channel(let serverName, _)? = window.activeTarget,
+                  let server = servers[serverName], server.status == .connected,
+                  let name = window.activeTarget.flatMap({ buffers[$0]?.name }),
+                  let channel = server.channel(name), channel.joined, !channel.modesRequested else { continue }
+            channel.modesRequested = true
+            server.connection?.send(IRCMessage("MODE", channel.name))
+        }
+    }
+
     nonisolated static func applyFlags(_ change: String, to current: String) -> String {
         var flags = Array(current.filter { $0 != "+" })
         var adding = true
@@ -542,8 +560,14 @@ extension Client {
         func p(_ i: Int) -> String { i < params.count ? params[i] : "" }
 
         switch message.command {
+        case "265", "266" where params.count >= 4:
+            // `<nick> 3 10 :Current local users 3, max 10`: the text already has the numbers.
+            info(serverBuffer, trailing, time: time)
         case "001", "002", "003", "251", "252", "253", "254", "255", "265", "266", "250", "042":
             info(serverBuffer, params.dropFirst().joined(separator: " ").replacingOccurrences(of: " :", with: " "), time: time)
+        case Numeric.umodeIs:
+            server.userModes = Self.applyFlags(p(1), to: "")
+            info(serverBuffer, "Your user mode is [\(p(1))]", time: time)
         case "004", "005":
             break
         case "375", "372", "376":

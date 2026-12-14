@@ -199,6 +199,7 @@ public final class Client {
         }
         window.activity = .none
         completion = nil
+        requestModesForVisibleChannels()
         environment.requestRender()
     }
 
@@ -281,9 +282,10 @@ public final class Client {
         var time = time_t(date.timeIntervalSince1970)
         var parts = tm()
         localtime_r(&time, &parts)
-        var buffer = [Int8](repeating: 0, count: 64)
+        // CChar is signed on some platforms and unsigned on others; read it as bytes.
+        var buffer = [CChar](repeating: 0, count: 128)
         let n = strftime(&buffer, buffer.count, format, &parts)
-        return String(decoding: buffer[0..<n].map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        return buffer.withUnsafeBytes { raw in String(decoding: raw.prefix(n), as: UTF8.self) }
     }
 
     /// Appends a line to a buffer and every window that shows it.

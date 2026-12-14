@@ -144,8 +144,15 @@ public final class AppRunner {
 
     private func suspend() {
         terminal.restore()
-        // Stops the process until the shell resumes it with SIGCONT.
+        // Stop until the shell resumes us with SIGCONT. The main actor may run on a dispatch
+        // thread that blocks job-control signals, so unblock SIGTSTP here for the raise.
+        var stopSignal = sigset_t()
+        sigemptyset(&stopSignal)
+        sigaddset(&stopSignal, SIGTSTP)
+        var previousMask = sigset_t()
+        pthread_sigmask(SIG_UNBLOCK, &stopSignal, &previousMask)
         raise(SIGTSTP)
+        pthread_sigmask(SIG_SETMASK, &previousMask, nil)
         try? terminal.resume()
         renderer.invalidate()
         renderNow()

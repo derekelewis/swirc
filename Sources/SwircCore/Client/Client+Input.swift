@@ -217,6 +217,7 @@ extension Client {
             window.server = serverOrder[(index + 1) % serverOrder.count]
             if targets.isEmpty { window.activeTarget = nil }
         }
+        requestModesForVisibleChannels()
         environment.requestRender()
     }
 

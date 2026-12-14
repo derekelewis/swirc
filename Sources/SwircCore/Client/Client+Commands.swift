@@ -177,6 +177,7 @@ extension Client {
             let keys = words.count > 1 ? words[1].split(separator: ",").map(String.init) : []
             if names.count == 1, let channel = server.channel(names[0]), channel.joined,
                let window = windows(containing: channelID(server, names[0])).first {
+                window.activeTarget = channelID(server, names[0])
                 focus(window)
                 return
             }

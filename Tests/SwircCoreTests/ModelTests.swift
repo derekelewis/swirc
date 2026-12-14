@@ -112,3 +112,46 @@ import Testing
         #expect(Client.shortName(for: "127.0.0.1") == "127.0.0.1")
     }
 }
+
+@Suite struct LayoutTests {
+    func text(_ rows: [[StyledChar]]) -> [String] {
+        rows.map { String($0.map(\.character)) }
+    }
+
+    @Test func wrapsAtSpacesAndIndentsUnderTheText() {
+        let prefix = Array<StyledChar>(prefixText: "12:00 <bob> ")
+        let body = Array<StyledChar>(prefixText: "one two three four five")
+        #expect(text(LineLayout.wrap(prefix: prefix, body: body, width: 24)) == [
+            "12:00 <bob> one two",
+            "            three four",
+            "            five",
+        ])
+    }
+
+    @Test func keepsSpacesWhenARowEndsExactlyAtAWord() {
+        // The row fills up exactly before a space: the next row must keep its own spaces.
+        let prefix = Array<StyledChar>(prefixText: "-!- ")
+        let body = Array<StyledChar>(prefixText: "alice [mask] has joined")
+        #expect(text(LineLayout.wrap(prefix: prefix, body: body, width: 16)) == [
+            "-!- alice [mask]",
+            "    has joined",
+        ])
+        #expect(text(LineLayout.wrap(prefix: prefix, body: body, width: 15)) == [
+            "-!- alice",
+            "    [mask] has",
+            "    joined",
+        ])
+    }
+
+    @Test func hardBreaksLongWords() {
+        let rows = LineLayout.wrap(prefix: [], body: Array<StyledChar>(prefixText: "abcdefghij"), width: 4)
+        #expect(text(rows) == ["abcd", "efgh", "ij"])
+    }
+}
+
+extension Array where Element == StyledChar {
+    init(prefixText: String) {
+        self.init()
+        append(prefixText, .plain)
+    }
+}

@@ -210,6 +210,12 @@ enum LineLayout {
                 continue
             }
             if currentWidth + c.width > width {
+                if c.character == " " {
+                    // Break exactly here; the space is not carried to the next row.
+                    rows.append(current)
+                    startNewRow(carrying: [])
+                    continue
+                }
                 if let b = breakAt, b > contentStart {
                     let tail = Array(current[(b + 1)...])
                     rows.append(Array(current[..<b]))
@@ -218,7 +224,6 @@ enum LineLayout {
                     rows.append(current)
                     startNewRow(carrying: [])
                 }
-                if c.character == " " { continue }
                 if currentWidth + c.width > width {
                     // The carried tail fills the row: hard break.
                     rows.append(current)

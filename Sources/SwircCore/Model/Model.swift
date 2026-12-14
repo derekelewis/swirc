@@ -277,6 +277,8 @@ final class ChannelState {
     /// Set from our JOIN until the first end of NAMES.
     var syncing = false
     var key: String?
+    /// MODE was asked for since the last join.
+    var modesRequested = false
     private var sortedCache: [Member]?
 
     init(name: String) {
