@@ -74,11 +74,15 @@ final class ServerState {
     }
 }
 
-/// Things saved between runs that are changed with commands (`/notify add`, `/ignore`).
+/// Things saved between runs that are changed with commands (`/notify add`, `/ignore`, `/alias`).
 struct PersistentState: Codable, Equatable {
     var notifyAdded: [String] = []
     var notifyRemoved: [String] = []
     var ignores: [String] = []
+    /// Aliases defined with /alias, by lowercased name. They replace config aliases of the same name.
+    var aliases: [String: String] = [:]
+    /// Config file aliases removed with /unalias.
+    var aliasesRemoved: [String] = []
 
     static var defaultPath: String {
         let env = ProcessInfo.processInfo.environment
@@ -97,9 +101,22 @@ struct PersistentState: Codable, Equatable {
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
                                                  attributes: [.posixPermissions: 0o700])
         let encoder = JSONEncoder()
-        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         if let data = try? encoder.encode(self) {
             try? data.write(to: url, options: .atomic)
         }
+    }
+}
+
+extension PersistentState {
+    /// Keys missing from the file (such as ones added in a later version) get their defaults,
+    /// so a newer swirc keeps the notify and ignore lists an older one saved.
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        notifyAdded = try container.decodeIfPresent([String].self, forKey: .notifyAdded) ?? []
+        notifyRemoved = try container.decodeIfPresent([String].self, forKey: .notifyRemoved) ?? []
+        ignores = try container.decodeIfPresent([String].self, forKey: .ignores) ?? []
+        aliases = try container.decodeIfPresent([String: String].self, forKey: .aliases) ?? [:]
+        aliasesRemoved = try container.decodeIfPresent([String].self, forKey: .aliasesRemoved) ?? []
     }
 }

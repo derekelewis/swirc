@@ -334,10 +334,18 @@ extension Client {
         guard !word.isEmpty else { return [] }
         if atStart, word.hasPrefix("/") {
             let prefix = word.dropFirst().lowercased()
-            return Self.commandNames.filter { $0.hasPrefix(prefix) }.map { "/" + $0 }
+            let names = Set(Self.commandNames).union(aliases.keys).sorted()
+            return names.filter { $0.hasPrefix(prefix) }.map { "/" + $0 }
         }
         let server = currentServer
         let firstWord = editor.text.split(separator: " ").first.map { $0.lowercased() } ?? ""
+
+        // Alias names after /unalias and /alias.
+        if firstWord == "/unalias" || (firstWord == "/alias" && editor.text.split(separator: " ").count <= 2) {
+            let prefix = word.lowercased().hasPrefix("-") ? String(word.lowercased().dropFirst()) : word.lowercased()
+            let dash = word.hasPrefix("-") ? "-" : ""
+            return aliases.keys.filter { $0.hasPrefix(prefix) }.sorted().map { dash + $0 }
+        }
 
         // Server names after server commands.
         if ["/connect", "/server", "/disconnect", "/reconnect"].contains(firstWord) {

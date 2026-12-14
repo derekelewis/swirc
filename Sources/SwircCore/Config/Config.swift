@@ -157,6 +157,8 @@ public struct Config: Sendable, Equatable {
     public var logging = LoggingConfig()
     public var servers: [ServerConfig] = []
     public var windows: [WindowConfig] = []
+    /// `[aliases]`: command aliases by lowercased name (see `/help alias`).
+    public var aliases: [String: String] = [:]
     public var quitMessage = "swirc"
     /// Notes produced while loading (such as a world-readable file with passwords).
     public var warnings: [String] = []
@@ -240,6 +242,10 @@ public struct Config: Sendable, Equatable {
             config.logging.stripFormatting = try logging.bool("strip_formatting") ?? true
             try logging.finish()
         }
+        if let aliases = try root.table("aliases") {
+            config.aliases = try readAliases(aliases)
+            try aliases.finish()
+        }
         config.quitMessage = try root.string("quit_message") ?? config.quitMessage
 
         var names: Set<String> = []
@@ -264,6 +270,22 @@ public struct Config: Sendable, Equatable {
         }
         try root.finish()
         return config
+    }
+
+    static func readAliases(_ table: TableReader) throws -> [String: String] {
+        var aliases: [String: String] = [:]
+        for key in table.table.keys {
+            guard let body = try table.string(key) else { continue }
+            let name = Aliases.normalizedName(key)
+            if let problem = Aliases.problem(withName: name) ?? Aliases.problem(withBody: body) {
+                throw ConfigError("aliases.\(key): \(problem)")
+            }
+            guard aliases[name] == nil else {
+                throw ConfigError("aliases.\(key): \"\(name)\" is defined more than once")
+            }
+            aliases[name] = body.trimmingCharacters(in: .whitespaces)
+        }
+        return aliases
     }
 
     static func readIdentity(_ table: TableReader) throws -> IdentityConfig {
@@ -398,6 +420,13 @@ public struct Config: Sendable, Equatable {
     sasl_username = "yournick"
     sasl_password_command = "security find-generic-password -s libera -w"
     # perform = ["/msg NickServ IDENTIFY ...", "MODE $nick +i"]
+
+    # Aliases: /name runs the command. $0, $1 ... are the words typed after the alias, $1- is
+    # word 1 to the end, $* is all of them, $N your nick and $C the current channel; ; separates
+    # commands. /alias adds and changes aliases while swirc runs (see /help alias).
+    # [aliases]
+    # ns = "/msg NickServ $*"
+    # slap = "/me slaps $0 around a bit with a large trout"
 
     # A BitchX-style window that merges channels and queries from several servers.
     # [[windows]]

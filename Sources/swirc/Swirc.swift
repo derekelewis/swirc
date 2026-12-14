@@ -64,7 +64,7 @@ struct Swirc: AsyncParsableCommand {
 
         if checkConfig {
             for warning in loaded.warnings { print("warning: \(warning)") }
-            print("\(path): OK (\(loaded.servers.count) servers, \(loaded.windows.count) windows)")
+            print("\(path): OK (\(loaded.servers.count) servers, \(loaded.windows.count) windows, \(loaded.aliases.count) aliases)")
             for server in loaded.servers {
                 let identity = loaded.resolvedIdentity(for: server)
                 var details = "\(server.host):\(server.port) \(server.tls ? "TLS" : "plain") as \(identity.nick)"

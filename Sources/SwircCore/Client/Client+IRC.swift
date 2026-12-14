@@ -99,7 +99,7 @@ extension Client {
         for line in server.config.perform {
             let expanded = line.replacingOccurrences(of: "$nick", with: server.nick)
             if expanded.hasPrefix("/") {
-                runCommand(expanded, server: server)
+                runCommandLine(expanded, server: server)
             } else if let message = IRCMessage(parsing: expanded) {
                 send(server, message)
             }
