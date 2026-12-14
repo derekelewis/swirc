@@ -514,7 +514,10 @@ private struct Parser {
     }
 
     func decodeUTF8(_ bytes: [UInt8]) throws(TOMLError) -> String {
-        guard let s = String(validating: bytes, as: UTF8.self) else { throw error("invalid UTF-8 in string") }
+        // String(validating:as:) needs macOS 15. String(decoding:as:) runs everywhere but
+        // repairs bad input with U+FFFD, so the input was valid only if the bytes survive.
+        let s = String(decoding: bytes, as: UTF8.self)
+        guard s.utf8.elementsEqual(bytes) else { throw error("invalid UTF-8 in string") }
         return s
     }
 

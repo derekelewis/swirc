@@ -560,7 +560,7 @@ extension Client {
         func p(_ i: Int) -> String { i < params.count ? params[i] : "" }
 
         switch message.command {
-        case "265", "266" where params.count >= 4:
+        case "265" where params.count >= 4, "266" where params.count >= 4:
             // `<nick> 3 10 :Current local users 3, max 10`: the text already has the numbers.
             info(serverBuffer, trailing, time: time)
         case "001", "002", "003", "251", "252", "253", "254", "255", "265", "266", "250", "042":
