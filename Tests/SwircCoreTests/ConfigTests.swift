@@ -68,6 +68,11 @@ import Testing
         ("[[windows]]\nname = \"w\"\nbuffers = [\"bogus\"]", "not a valid pattern"),
         ("[notify]\ndesktop = \"loud\"", "osc777"),
         ("[ui]\nnicklist_width = 400", "nicklist_width"),
+        ("[aliases]\nns = 3", "aliases.ns: expected a string"),
+        ("[aliases]\nalias = \"/echo\"", "aliases.alias"),
+        ("[aliases]\nns = \"  \"", "needs a command"),
+        ("[aliases]\nns = \"/echo a\\n/quit\"", "one line"),
+        ("[aliases]\nns = \"/a\"\nNS = \"/b\"", "more than once"),
     ])
     func rejectsBadConfig(text: String, expected: String) {
         do {
@@ -76,6 +81,20 @@ import Testing
         } catch {
             #expect("\(error)".contains(expected), "\(error)")
         }
+    }
+
+    @Test func aliasesParse() throws {
+        let config = try Config.parse("""
+        [aliases]
+        ns = "/msg NickServ $*"
+        Slap = "/me slaps $0 around a bit with a large trout"
+        semi = '/echo a\\;b'
+        """)
+        #expect(config.aliases == [
+            "ns": "/msg NickServ $*",
+            "slap": "/me slaps $0 around a bit with a large trout",
+            "semi": "/echo a\\;b",
+        ])
     }
 
     @Test func secretsResolveFromEnvironmentAndCommands() throws {

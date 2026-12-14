@@ -45,6 +45,8 @@ extension Client {
         CommandHelp(names: ["ignore", "unignore"], usage: "/ignore [mask]", summary: "Ignore messages from a nick or nick!user@host mask"),
         CommandHelp(names: ["quote", "raw"], usage: "/quote <line>", summary: "Send a raw protocol line"),
         CommandHelp(names: ["echo"], usage: "/echo <text>", summary: "Print text in the current window"),
+        CommandHelp(names: ["alias"], usage: "/alias [name [command]]", summary: "List aliases or define one (see /help alias)"),
+        CommandHelp(names: ["unalias"], usage: "/unalias <name...>", summary: "Remove aliases"),
         CommandHelp(names: ["quit", "exit"], usage: "/quit [message]", summary: "Quit all servers and exit"),
     ]
 
@@ -70,7 +72,7 @@ extension Client {
         if line.hasPrefix("//") {
             sendText(String(line.dropFirst()))
         } else if line.hasPrefix("/") {
-            runCommand(line)
+            runCommandLine(line)
         } else {
             sendText(line)
         }
@@ -340,6 +342,10 @@ extension Client {
             send(server, message)
         case "echo":
             info(out, args)
+        case "alias":
+            commandAlias(args)
+        case "unalias":
+            removeAliases(words)
         case "quit", "exit":
             quitMessage = args.isEmpty ? nil : args
             environment.quit(0)
@@ -359,8 +365,12 @@ extension Client {
     func showHelp(_ topic: String?) {
         let out = outputBuffer
         if let topic = topic?.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/")) {
+            let alias = aliases[topic]
+            if let alias {
+                info(out, "/\(topic) is an alias for: \(alias)")
+            }
             guard let entry = Self.commandHelp.first(where: { $0.names.contains(topic) }) else {
-                error(out, "No help for \(topic)")
+                if alias == nil { error(out, "No help for \(topic)") }
                 return
             }
             info(out, "\u{02}\(entry.usage)\u{02} — \(entry.summary)")
@@ -381,6 +391,20 @@ extension Client {
                     "/window target <name>   send typed text to this channel or query (Ctrl-X cycles)",
                 ] { info(out, line) }
             }
+            if topic == "alias" || topic == "unalias" {
+                for line in [
+                    "/alias                     list aliases (/alias <text> lists those starting with it)",
+                    "/alias <name> <command>    define or change an alias; it is saved for next time",
+                    "/unalias <name>            remove an alias (or /alias -<name>)",
+                    "In the command, $0 to $9 are the words typed after the alias: /alias a1 /msg $0 hi there",
+                    "  $1- is word 1 to the end, $1-3 words 1 to 3, $* all of them, $~ the last word",
+                    "  $N is your nick, $C the current channel, $T the current channel or query, $$ a $",
+                    "  ; separates commands (\\; for a literal ;); a command without / gets one",
+                    "  if no $ argument is used, the words typed after the alias are added to the end",
+                    "Aliases can also go in config.toml under [aliases]. An alias can use other aliases;",
+                    "  one that reaches itself again runs the built-in command of that name.",
+                ] { info(out, line) }
+            }
             return
         }
         info(out, "Commands (type /help <command> for details):")
@@ -391,6 +415,10 @@ extension Client {
         info(out, "      Ctrl-X cycle targets in a merged window, PgUp/PgDn scroll, Esc back to the bottom, Tab completes,")
         info(out, "      Shift-PgUp/PgDn or the mouse wheel over the nick list scroll the nick list,")
         info(out, "      Ctrl-B/C/_/]/V/O insert bold/color/underline/italic/reverse/reset, Ctrl-Z suspends, Ctrl-L redraws.")
+        let aliasNames = aliases.keys.sorted()
+        if !aliasNames.isEmpty {
+            info(out, "Aliases: " + aliasNames.map { "/" + $0 }.joined(separator: ", ") + " (/alias shows what they run)")
+        }
     }
 
     func commandConnect(_ words: [String]) {

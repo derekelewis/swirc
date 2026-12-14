@@ -18,6 +18,7 @@ interface with ANSI escape sequences (no curses) and talks to servers with Swift
 - Highlights on your nick and chosen words, copied to the status window, with desktop
   notifications through the terminal (OSC 777, OSC 9 or the bell).
 - Plain-text logs, one file per channel or query per day.
+- irssi-style command aliases: `/alias a1 /msg $0 blah blah blah`, then `/a1 bob`.
 - Automatic reconnect with backoff, lag checks, and flood control.
 
 DCC, scripting and inline media are intentionally left out.
@@ -79,6 +80,10 @@ highlights_to_status = true
 enabled = true
 directory = "~/.local/share/swirc/logs"
 strip_formatting = true
+
+[aliases]                   # see Aliases below; /alias adds more while swirc runs
+ns = "/msg NickServ $*"
+slap = "/me slaps $0 around a bit with a large trout"
 
 [[servers]]
 name = "libera"
@@ -178,9 +183,46 @@ first line in the input for editing.
   `/window show 3` splits the screen to show window 3 below the current one.
 - `/close` (`/wc`) closes the window, leaving the channel; `/clear`; `/quote` sends a raw line;
   `/quit [message]`.
+- `/alias [name [command]]`, `/unalias <name>` list, define and remove aliases (below).
 
-`/notify add` and `/ignore` are saved in `$XDG_STATE_HOME/swirc/state.json`
+`/notify add`, `/ignore` and `/alias` are saved in `$XDG_STATE_HOME/swirc/state.json`
 (`~/.local/state/swirc/state.json`).
+
+### Aliases
+
+An alias is a name for one or more commands, with the words typed after it filled in. It is
+plain text substitution, as in irssi, not a scripting language.
+
+```
+/alias a1 /msg $0 blah blah blah      then /a1 bob sends "blah blah blah" to bob
+/alias ns /msg NickServ $*            /ns identify hunter2
+/alias afk /away $*;/nick $N|afk     several commands, separated by ;
+```
+
+| In the command | Becomes |
+| --- | --- |
+| `$0` … `$9` | one word of what was typed after the alias (`$0` is the first) |
+| `$1-` | word 1 to the end, spacing kept |
+| `$1-3`, `$-2` | words 1 to 3, words 0 to 2 |
+| `$*` (or `$0-`) | everything typed after the alias |
+| `$~` | the last word |
+| `$N`, `$C`, `$T` | your nick, the current channel, the current channel or query |
+| `$$`, `\;`, `\$`, `\\` | a literal `$`, `;`, `$` or `\` |
+
+A missing word is empty. If the command uses none of the `$` arguments, what you typed is added
+to the end of each command, so `/alias ns /msg NickServ` works too. A command without a
+leading `/` gets one; use `/say` in an alias to send text.
+
+`/alias` alone lists aliases and `/alias <text>` lists those starting with it. `/unalias <name>`
+or `/alias -<name>` removes one. Names are not case sensitive. An alias can have the name of a
+built-in command, such as `/alias join /join $0;/echo joined $0`: typing `/join` runs the alias, and
+`/join` inside it is the built-in. An alias can use other aliases; one that comes back to itself
+stops with an "Alias loop" message, and a single line can run at most 100 commands.
+
+Aliases can also be written in the config file under `[aliases]`. Changes made with `/alias` and
+`/unalias` go to `state.json` and win over the config file, which swirc never rewrites. TOML
+treats `\` in double quotes as an escape, so write an alias that needs `\;` in single quotes:
+`say2 = '/say one\;two'`.
 
 ## Logs
 
