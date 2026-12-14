@@ -80,15 +80,15 @@ struct Swirc: AsyncParsableCommand {
             throw ExitCode(1)
         }
 
-        let code = try await runApp(config: loaded, autoconnect: !noConnect)
+        let code = try await runApp(config: loaded, configPath: path, autoconnect: !noConnect)
         if code != 0 { throw ExitCode(code) }
     }
 }
 
 @MainActor
-func runApp(config: Config, autoconnect: Bool) async throws -> Int32 {
+func runApp(config: Config, configPath: String, autoconnect: Bool) async throws -> Int32 {
     let runner = AppRunner()
-    return try await runner.run(config: config, autoconnect: autoconnect)
+    return try await runner.run(config: config, configPath: configPath, autoconnect: autoconnect)
 }
 
 /// Prints the raw bytes the terminal sends and how swirc reads them, in the same modes the

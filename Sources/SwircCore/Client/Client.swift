@@ -22,8 +22,10 @@ public struct ClientEnvironment {
     public var suspend: @MainActor () -> Void = {}
     /// Makes connections; tests replace it.
     public var makeConnection: @MainActor (ConnectionSettings) -> ServerConnection = { ServerConnection(settings: $0) }
-    /// Where `/notify add` and `/ignore` are saved; nil disables saving.
+    /// Where `/notify add`, `/ignore` and `/alias` are saved; nil disables saving.
     public var statePath: String? = PersistentState.defaultPath
+    /// The config file /reload reads; nil when there is none to reload.
+    public var configPath: String?
     /// The time source, replaceable in tests.
     public var now: @MainActor () -> Date = { Date() }
 

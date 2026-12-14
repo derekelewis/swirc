@@ -6,7 +6,7 @@ struct Ring<Element> {
     private var storage: [Element?]
     private var start = 0
     private(set) var count = 0
-    let capacity: Int
+    private(set) var capacity: Int
 
     init(capacity: Int) {
         self.capacity = max(1, capacity)
@@ -27,6 +27,16 @@ struct Ring<Element> {
         storage = Array(repeating: nil, count: capacity)
         start = 0
         count = 0
+    }
+
+    /// Changes the capacity, keeping the newest elements that fit.
+    mutating func resize(to newCapacity: Int) {
+        let newCapacity = max(1, newCapacity)
+        guard newCapacity != capacity else { return }
+        let kept = elements.suffix(newCapacity)
+        capacity = newCapacity
+        removeAll()
+        for element in kept { append(element) }
     }
 
     /// Element `index` counted from the oldest.
@@ -102,7 +112,8 @@ public enum LineKind: Sendable, Equatable {
 final class Line {
     let seq: Int
     let time: Date
-    let timestamp: String
+    /// `time` in the timestamp format; redone when /reload changes the format.
+    var timestamp: String
     let kind: LineKind
     /// Sender nick for messages, actions and notices.
     let nick: String?

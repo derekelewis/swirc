@@ -21,9 +21,10 @@ public final class AppRunner {
 
     public init() {}
 
-    /// Runs until the user quits; returns the exit code.
-    public func run(config: Config, autoconnect: Bool = true) async throws -> Int32 {
+    /// Runs until the user quits; returns the exit code. `configPath` is the file /reload reads.
+    public func run(config: Config, configPath: String? = nil, autoconnect: Bool = true) async throws -> Int32 {
         var environment = ClientEnvironment()
+        environment.configPath = configPath
         environment.writeToTerminal = { [unowned self] text in self.terminal.write(text) }
         environment.requestRender = { [unowned self] in self.scheduleRender() }
         environment.invalidateScreen = { [unowned self] in

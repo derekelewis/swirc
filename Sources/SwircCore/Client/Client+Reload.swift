@@ -1,0 +1,195 @@
+import Foundation
+import IRCProtocol
+
+extension Client {
+    /// `/reload`: reads the config file again and applies what can change while swirc runs.
+    /// A file with an error changes nothing.
+    func commandReload() {
+        let out = outputBuffer
+        guard let path = environment.configPath else {
+            error(out, "There is no config file to reload.")
+            return
+        }
+        guard FileManager.default.fileExists(atPath: Config.expandPath(path)) else {
+            error(out, "No config file at \(path). Run swirc --sample-config for a template.")
+            return
+        }
+        let loaded: Config
+        do {
+            loaded = try Config.load(path: path)
+        } catch {
+            self.error(out, "Not reloaded: \(error)")
+            info(out, "Fix the file and /reload again; the current settings stay in use.")
+            return
+        }
+        for warning in loaded.warnings { self.error(out, warning) }
+        let changes = apply(loaded)
+        info(out, changes.isEmpty ? "Reloaded \(path): nothing changed." : "Reloaded \(path):")
+        for change in changes { info(out, "  " + change) }
+    }
+
+    /// Switches to `new` and applies it to what is running. Returns what changed, for the user.
+    ///
+    /// - Aliases, `[ui]`, `[notify]`, `[logging]` and `quit_message` apply at once.
+    /// - New servers are added (and connect if `autoconnect` is set). A changed server keeps
+    ///   its connection; the new settings are used when it reconnects. Channels added to a
+    ///   server's `channels` are joined now if it is connected.
+    /// - Servers taken out of the file stay until `/disconnect`; new `[[windows]]` are created
+    ///   and windows that already exist are left as they are.
+    @discardableResult
+    func apply(_ new: Config) -> [String] {
+        let old = config
+        let oldNotify = notifyNicks
+        config = new
+        var changes: [String] = []
+
+        if new.aliases != old.aliases {
+            changes.append("Aliases updated (/alias lists them)")
+        }
+
+        if new.ui != old.ui {
+            if new.ui.timestampFormat != old.ui.timestampFormat { refreshTimestamps() }
+            if new.ui.scrollbackLines != old.ui.scrollbackLines { resizeScrollback(to: new.ui.scrollbackLines) }
+            changes.append("Display settings updated")
+        }
+
+        if new.logging != old.logging {
+            logger?.closeAll()
+            logger = new.logging.enabled
+                ? LogWriter(directory: Config.expandPath(new.logging.directory), stripFormatting: new.logging.stripFormatting)
+                : nil
+            changes.append(new.logging.enabled ? "Logging to \(new.logging.directory)" : "Logging is off")
+        }
+
+        let newNotify = notifyNicks
+        let before = Set(oldNotify.map { $0.lowercased() })
+        let after = Set(newNotify.map { $0.lowercased() })
+        for nick in newNotify where !before.contains(nick.lowercased()) { startWatching(nick) }
+        for nick in oldNotify where !after.contains(nick.lowercased()) { stopWatching(nick) }
+        if before != after {
+            changes.append(newNotify.isEmpty ? "The notify list is empty" : "Notify list: \(newNotify.joined(separator: ", "))")
+        } else if new.notify != old.notify {
+            changes.append("Notify settings updated")
+        }
+
+        if new.quitMessage != old.quitMessage {
+            changes.append("Quit message: \(new.quitMessage)")
+        }
+
+        for serverConfig in new.servers {
+            let key = serverConfig.name.lowercased()
+            if let name = serverOrder.first(where: { $0.lowercased() == key }), let server = servers[name] {
+                changes += update(server, to: serverConfig, previousConfig: old)
+            } else {
+                let server = addServer(serverConfig)
+                if serverConfig.autoconnect {
+                    connect(server)
+                    changes.append("Added server \(server.name), connecting")
+                } else {
+                    changes.append("Added server \(server.name); /connect \(server.name) to use it")
+                }
+            }
+        }
+        let kept = Set(new.servers.map { $0.name.lowercased() })
+        for removed in old.servers where !kept.contains(removed.name.lowercased()) {
+            guard let server = servers[removed.name] else { continue }
+            if server.connection != nil, server.status != .disconnected {
+                changes.append("\(server.name) is no longer in the config file; it stays connected until /disconnect \(server.name)")
+            } else {
+                changes.append("\(server.name) is no longer in the config file; it stays in /servers until swirc restarts")
+            }
+        }
+
+        for windowConfig in new.windows
+        where !windows.contains(where: { $0.name?.lowercased() == windowConfig.name.lowercased() }) {
+            let window = Window(id: nextWindowID, name: windowConfig.name, buffers: [],
+                                patterns: windowConfig.buffers.compactMap(BufferPattern.init(parsing:)), isStatus: false,
+                                capacity: new.ui.scrollbackLines)
+            nextWindowID += 1
+            windows.append(window)
+            backfill(window)
+            closeAutoWindowsClaimed(by: window)
+            changes.append("Added window \(windowNumber(window)): \(windowConfig.name)")
+        }
+
+        environment.requestRender()
+        return changes
+    }
+
+    /// Moves a server to its new config. Its connection is kept: settings that need a new
+    /// connection are handed to it for the next (re)connect.
+    private func update(_ server: ServerState, to newConfig: ServerConfig, previousConfig: Config) -> [String] {
+        var updated = newConfig
+        updated.name = server.name
+        let previous = server.config
+        let oldIdentity = previousConfig.resolvedIdentity(for: previous)
+        let newIdentity = config.resolvedIdentity(for: updated)
+        let identityChanged = oldIdentity.nick != newIdentity.nick || oldIdentity.alternateNicks != newIdentity.alternateNicks
+            || oldIdentity.user != newIdentity.user || oldIdentity.realname != newIdentity.realname
+        guard updated != previous || identityChanged else { return [] }
+        server.config = updated
+        var changes: [String] = []
+
+        let listed = Set(previous.autojoin.map { server.fold($0.name) })
+        let added = updated.autojoin.filter { !listed.contains(server.fold($0.name)) }
+        let addedNames = added.map(\.name).joined(separator: ", ")
+        if !added.isEmpty {
+            if server.status == .connected {
+                let toJoin = added.filter { server.channel($0.name)?.joined != true }
+                for message in Self.joinMessages(toJoin) { send(server, message) }
+                changes.append("\(server.name): joining \(addedNames)")
+            } else {
+                let pending = Set(server.rejoin.map { server.fold($0.name) })
+                server.rejoin += added.filter { !pending.contains(server.fold($0.name)) }
+                changes.append("\(server.name): \(addedNames) will be joined when it connects")
+            }
+        }
+
+        if identityChanged || Self.connectionSettingsDiffer(previous, updated), let connection = server.connection {
+            do {
+                connection.update(settings: try connectionSettings(for: server))
+                switch server.status {
+                case .connected, .registering, .connecting:
+                    changes.append("\(server.name): new connection settings apply when it reconnects (/reconnect \(server.name))")
+                case .waitingToReconnect:
+                    changes.append("\(server.name): the next reconnect uses the new settings")
+                case .disconnected:
+                    changes.append("\(server.name): new settings apply when it connects")
+                }
+            } catch {
+                changes.append("\(server.name): the new settings can't be used yet: \(error)")
+            }
+        } else if changes.isEmpty {
+            changes.append("\(server.name): settings updated")
+        }
+        return changes
+    }
+
+    /// True when two server configs differ in something used to open a connection.
+    nonisolated static func connectionSettingsDiffer(_ a: ServerConfig, _ b: ServerConfig) -> Bool {
+        func connectionPart(_ config: ServerConfig) -> ServerConfig {
+            var part = config
+            part.channels = []
+            part.perform = []
+            part.log = true
+            part.quitMessage = nil
+            part.autoconnect = true
+            return part
+        }
+        return connectionPart(a) != connectionPart(b)
+    }
+
+    /// Redoes every line's timestamp after the timestamp format changed.
+    func refreshTimestamps() {
+        for line in buffers.values.flatMap(\.lines.elements) + windows.flatMap(\.lines.elements) {
+            line.timestamp = timestamp(line.time)
+            line.cachedWidth = -1
+        }
+    }
+
+    /// Gives every buffer and window the new scrollback size, keeping the newest lines.
+    func resizeScrollback(to lines: Int) {
+        for buffer in buffers.values { buffer.lines.resize(to: lines) }
+        for window in windows { window.lines.resize(to: lines) }
+    }
+}
