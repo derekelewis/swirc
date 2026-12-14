@@ -1,0 +1,213 @@
+import Foundation
+import IRCNetwork
+import IRCProtocol
+import IRCTestServer
+import NIOCore
+import NIOEmbedded
+import Testing
+
+/// Collects events from a connection so tests can wait for a matching one.
+actor EventReader {
+    private var pending: [ConnectionEvent] = []
+    private(set) var seen: [ConnectionEvent] = []
+
+    static func make(_ stream: AsyncStream<ConnectionEvent>) -> EventReader {
+        let reader = EventReader()
+        Task { for await event in stream { await reader.push(event) } }
+        return reader
+    }
+
+    private func push(_ event: ConnectionEvent) { pending.append(event) }
+
+    func next(timeout: Duration = .seconds(10), where predicate: @Sendable (ConnectionEvent) -> Bool) async throws -> ConnectionEvent {
+        let deadline = ContinuousClock.now + timeout
+        while ContinuousClock.now < deadline {
+            while !pending.isEmpty {
+                let event = pending.removeFirst()
+                seen.append(event)
+                if predicate(event) { return event }
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        throw TimeoutError(seen: seen)
+    }
+
+    struct TimeoutError: Error, CustomStringConvertible {
+        let seen: [ConnectionEvent]
+        var description: String { "Timed out; saw \(seen)" }
+    }
+}
+
+@Sendable func isRegistered(_ e: ConnectionEvent) -> Bool {
+    if case .session(.registered) = e { return true } else { return false }
+}
+
+@Sendable func isMotd(_ e: ConnectionEvent) -> Bool {
+    if case .session(.motdFinished) = e { return true } else { return false }
+}
+
+func message(_ command: String) -> @Sendable (ConnectionEvent) -> Bool {
+    { event in
+        if case .session(.message(let m)) = event, m.command == command { return true }
+        return false
+    }
+}
+
+func waitUntil(timeout: Duration = .seconds(5), _ condition: () async -> Bool) async -> Bool {
+    let deadline = ContinuousClock.now + timeout
+    while ContinuousClock.now < deadline {
+        if await condition() { return true }
+        try? await Task.sleep(for: .milliseconds(20))
+    }
+    return false
+}
+
+@Suite(.serialized) struct ServerConnectionTests {
+    func settings(port: Int, nick: String = "tester", sasl: SASLConfiguration? = nil) -> ConnectionSettings {
+        var s = ConnectionSettings(
+            host: "127.0.0.1", port: port, useTLS: false,
+            session: SessionConfiguration(nick: nick, user: "tester", realname: "Test User", sasl: sasl)
+        )
+        s.floodBurst = 100
+        return s
+    }
+
+    @Test func registersWithSASLAndAnswersPing() async throws {
+        let server = try await TestIRCServer.start(saslAccounts: ["tester": "secret"])
+        defer { Task { await server.stop() } }
+        let connection = ServerConnection(settings: settings(
+            port: server.port,
+            sasl: SASLConfiguration(mechanism: .plain(username: "tester", password: "secret"))
+        ))
+        let reader = EventReader.make(connection.events)
+        connection.connect()
+
+        _ = try await reader.next(where: isRegistered)
+        _ = try await reader.next(where: isMotd)
+        #expect(await reader.seen.contains(.session(.saslSucceeded(account: "tester"))))
+
+        let lines = await server.state.receivedLines
+        #expect(lines.first == "CAP LS 302")
+        #expect(lines.contains("AUTHENTICATE PLAIN"))
+        #expect(lines.contains("CAP END"))
+
+        await server.state.broadcast("PING :are-you-there")
+        #expect(await waitUntil { await server.state.receivedLines.contains("PONG are-you-there") })
+
+        connection.send(IRCMessage("JOIN", "#swift"))
+        let join = try await reader.next(where: message("JOIN"))
+        if case .session(.message(let m)) = join {
+            #expect(m.source?.nick == "tester")
+            #expect(m.params == ["#swift"])
+            #expect(m.serverTime != nil)
+        }
+
+        connection.disconnect(quitMessage: "bye")
+        _ = try await reader.next { if case .disconnected(_, nil) = $0 { return true } else { return false } }
+        #expect(await server.state.receivedLines.contains("QUIT bye"))
+        connection.shutdown()
+    }
+
+    @Test func wrongSASLPasswordIsFatal() async throws {
+        let server = try await TestIRCServer.start(saslAccounts: ["tester": "secret"])
+        defer { Task { await server.stop() } }
+        let connection = ServerConnection(settings: settings(
+            port: server.port,
+            sasl: SASLConfiguration(mechanism: .plain(username: "tester", password: "wrong"), required: true)
+        ))
+        let reader = EventReader.make(connection.events)
+        connection.connect()
+        let event = try await reader.next { if case .disconnected = $0 { return true } else { return false } }
+        guard case .disconnected(let reason, let reconnect) = event else { return }
+        #expect(reason.contains("SASL authentication failed"))
+        #expect(reconnect == nil)
+        connection.shutdown()
+    }
+
+    @Test func reconnectsAfterDrop() async throws {
+        let server = try await TestIRCServer.start()
+        defer { Task { await server.stop() } }
+        let connection = ServerConnection(settings: settings(port: server.port))
+        let reader = EventReader.make(connection.events)
+        connection.connect()
+        _ = try await reader.next(where: isRegistered)
+
+        await server.state.dropAll()
+        let dropped = try await reader.next { if case .disconnected = $0 { return true } else { return false } }
+        guard case .disconnected(_, let delay) = dropped else { return }
+        #expect(delay != nil)
+        _ = try await reader.next(timeout: .seconds(15), where: isRegistered)
+        connection.shutdown()
+    }
+
+    @Test func nickInUseFallsBack() async throws {
+        let server = try await TestIRCServer.start()
+        defer { Task { await server.stop() } }
+        let first = ServerConnection(settings: settings(port: server.port, nick: "same"))
+        let firstReader = EventReader.make(first.events)
+        first.connect()
+        _ = try await firstReader.next(where: isRegistered)
+
+        let second = ServerConnection(settings: settings(port: server.port, nick: "same"))
+        let secondReader = EventReader.make(second.events)
+        second.connect()
+        let registered = try await secondReader.next(where: isRegistered)
+        #expect(registered == .session(.registered(nick: "same_")))
+        first.shutdown()
+        second.shutdown()
+    }
+
+    @Test func connectionRefusedSchedulesReconnect() async throws {
+        // Grab a free port and close it again so nothing listens there.
+        let server = try await TestIRCServer.start()
+        let port = server.port
+        await server.stop()
+        try await Task.sleep(for: .milliseconds(100))
+
+        let connection = ServerConnection(settings: settings(port: port))
+        let reader = EventReader.make(connection.events)
+        connection.connect()
+        let event = try await reader.next { if case .disconnected = $0 { return true } else { return false } }
+        guard case .disconnected(let reason, let delay) = event else { return }
+        #expect(reason.contains("Could not connect") || reason.lowercased().contains("refused"))
+        #expect(delay != nil)
+        connection.disconnect()
+        _ = try await reader.next { if case .disconnected(_, nil) = $0 { return true } else { return false } }
+        connection.shutdown()
+    }
+}
+
+@Suite struct LineCodecTests {
+    @Test func decodesLinesAndLatin1() throws {
+        let channel = EmbeddedChannel(handler: ByteToMessageHandler(IRCLineDecoder(maximumLineLength: 64)))
+        var buffer = channel.allocator.buffer(capacity: 128)
+        buffer.writeString("PING :a\r\nPRIVMSG #c :caf")
+        buffer.writeBytes([0xE9]) // Latin-1 é
+        buffer.writeString("\r\n:partial")
+        try channel.writeInbound(buffer)
+        let ping = try channel.readInbound(as: IRCMessage.self)
+        #expect(ping?.command == "PING")
+        let privmsg = try channel.readInbound(as: IRCMessage.self)
+        #expect(privmsg?.params.last == "café")
+        #expect(try channel.readInbound(as: IRCMessage.self) == nil)
+
+        // Over-long lines are dropped, and the stream recovers at the next newline.
+        var long = channel.allocator.buffer(capacity: 256)
+        long.writeString(String(repeating: "x", count: 100))
+        try channel.writeInbound(long)
+        var rest = channel.allocator.buffer(capacity: 64)
+        rest.writeString("yyy\r\nPING :ok\r\n")
+        try channel.writeInbound(rest)
+        let ok = try channel.readInbound(as: IRCMessage.self)
+        #expect(ok?.params == ["ok"])
+        _ = try channel.finish()
+    }
+
+    @Test func encodesWithCRLF() throws {
+        let channel = EmbeddedChannel(handler: MessageToByteHandler(IRCLineEncoder()))
+        try channel.writeOutbound(IRCMessage("PRIVMSG", "#c", "hello world"))
+        var out = try #require(try channel.readOutbound(as: ByteBuffer.self))
+        #expect(out.readString(length: out.readableBytes) == "PRIVMSG #c :hello world\r\n")
+        _ = try channel.finish()
+    }
+}
