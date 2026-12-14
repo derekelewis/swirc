@@ -118,6 +118,24 @@ Other server keys: `tls_verify` (default true), `tls_client_key` (when the key i
 certificate file), `autoconnect`, `log`, `quit_message`, `reconnect`, `user`, `realname`,
 `alt_nicks`, `sasl_required` (default true: give up rather than connect without logging in).
 
+### Reloading the config
+
+`/reload` reads the config file again while swirc runs. If the file has an error, swirc shows it
+and keeps the settings it has.
+
+- `[aliases]`, `[ui]`, `[notify]`, `[logging]` and `quit_message` apply at once. Old lines take a
+  new timestamp format, and a smaller `scrollback_lines` drops the oldest lines.
+- New `[[servers]]` are added, and connect if `autoconnect` is on. Channels added to a server's
+  `channels` are joined straight away.
+- Other changes to a server, and to `[identity]`, are used the next time it connects, so nothing
+  is dropped: `/reconnect <server>` to use them now. Secrets given as `*_password_command` are
+  read again for a server whose connection settings changed.
+- A server taken out of the file stays until you `/disconnect` it. New `[[windows]]` are created;
+  windows you already have are left alone.
+- `/alias`, `/notify` and `/ignore` changes in `state.json` still apply on top.
+
+SIGHUP still means the terminal went away, so swirc quits on it rather than reloading.
+
 ### Window patterns
 
 Patterns pick buffers for `[[windows]]` and for `/window add`. `*` and `?` are wildcards and
@@ -184,6 +202,7 @@ first line in the input for editing.
 - `/close` (`/wc`) closes the window, leaving the channel; `/clear`; `/quote` sends a raw line;
   `/quit [message]`.
 - `/alias [name [command]]`, `/unalias <name>` list, define and remove aliases (below).
+- `/reload` reads the config file again (see Reloading the config).
 
 `/notify add`, `/ignore` and `/alias` are saved in `$XDG_STATE_HOME/swirc/state.json`
 (`~/.local/state/swirc/state.json`).
@@ -219,8 +238,9 @@ built-in command, such as `/alias join /join $0;/echo joined $0`: typing `/join`
 `/join` inside it is the built-in. An alias can use other aliases; one that comes back to itself
 stops with an "Alias loop" message, and a single line can run at most 100 commands.
 
-Aliases can also be written in the config file under `[aliases]`. Changes made with `/alias` and
-`/unalias` go to `state.json` and win over the config file, which swirc never rewrites. TOML
+Aliases can also be written in the config file under `[aliases]` (`/reload` picks up edits).
+Changes made with `/alias` and `/unalias` go to `state.json` and win over the config file, which
+swirc never rewrites. TOML
 treats `\` in double quotes as an escape, so write an alias that needs `\;` in single quotes:
 `say2 = '/say one\;two'`.
 

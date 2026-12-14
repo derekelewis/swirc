@@ -97,6 +97,11 @@ extension Client {
             state.notifyAdded.append(nick)
         }
         saveState()
+        startWatching(nick)
+    }
+
+    /// Starts watching a nick that was just added to the notify list on every connected server.
+    func startWatching(_ nick: String) {
         for server in servers.values where server.status == .connected {
             server.notifyAwaitingInitial.insert(server.fold(nick))
             server.notifyInitialSyncUntil = environment.now().addingTimeInterval(15)
@@ -117,6 +122,11 @@ extension Client {
             state.notifyRemoved.append(nick)
         }
         saveState()
+        stopWatching(nick)
+    }
+
+    /// Stops watching a nick that was just taken off the notify list.
+    func stopWatching(_ nick: String) {
         for server in servers.values where server.status == .connected {
             server.notifyOnline.removeValue(forKey: server.fold(nick))
             if server.isupport.monitorLimit != nil { send(server, IRCMessage("MONITOR", "-", nick)) }

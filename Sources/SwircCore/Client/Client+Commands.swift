@@ -47,6 +47,7 @@ extension Client {
         CommandHelp(names: ["echo"], usage: "/echo <text>", summary: "Print text in the current window"),
         CommandHelp(names: ["alias"], usage: "/alias [name [command]]", summary: "List aliases or define one (see /help alias)"),
         CommandHelp(names: ["unalias"], usage: "/unalias <name...>", summary: "Remove aliases"),
+        CommandHelp(names: ["reload"], usage: "/reload", summary: "Read config.toml again and apply the changes (see /help reload)"),
         CommandHelp(names: ["quit", "exit"], usage: "/quit [message]", summary: "Quit all servers and exit"),
     ]
 
@@ -346,6 +347,8 @@ extension Client {
             commandAlias(args)
         case "unalias":
             removeAliases(words)
+        case "reload":
+            commandReload()
         case "quit", "exit":
             quitMessage = args.isEmpty ? nil : args
             environment.quit(0)
@@ -389,6 +392,16 @@ extension Client {
                     "/window only            show only this window",
                     "/window nicklist on|off show or hide the nick list here",
                     "/window target <name>   send typed text to this channel or query (Ctrl-X cycles)",
+                ] { info(out, line) }
+            }
+            if topic == "reload" {
+                for line in [
+                    "Applied at once: [aliases], [ui], [notify], [logging] and quit_message.",
+                    "New [[servers]] are added and connect if autoconnect is set. Channels added to a server's",
+                    "  channels are joined now. Other server changes and [identity] apply when it reconnects",
+                    "  (/reconnect <server>), so no connection is dropped. Servers taken out of the file stay",
+                    "  until you /disconnect them. New [[windows]] are created; existing windows are left alone.",
+                    "If the file has an error, nothing changes. /alias, /notify and /ignore changes are kept.",
                 ] { info(out, line) }
             }
             if topic == "alias" || topic == "unalias" {
