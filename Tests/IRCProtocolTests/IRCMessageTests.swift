@@ -50,6 +50,9 @@ import Testing
     @Test func serializationStripsLineBreaks() {
         let msg = IRCMessage("PRIVMSG", "#c", "hello\r\nQUIT :pwned")
         #expect(msg.serialized == "PRIVMSG #c :helloQUIT :pwned")
+        // Tag keys and values can't break the line or the tag section either.
+        let tagged = IRCMessage(tags: ["a\r\nQUIT b": "x\0y", " ;=": "gone"], command: "TAGMSG", params: ["#c"])
+        #expect(tagged.serialized == "@aQUITb=xy TAGMSG #c")
     }
 
     @Test func casemapping() {

@@ -537,6 +537,71 @@ extension Client {
         await server.stop()
     }
 
+    @Test func answersCTCPRequestsIncludingOnesToYourself() async throws {
+        let server = try await TestIRCServer.start()
+        let (client, _) = makeClient(port: server.port)
+        client.start()
+        #expect(await eventually { client.servers["test"]?.channel("#b")?.joined == true })
+        func sent(_ prefix: String) async -> Bool {
+            let deadline = ContinuousClock.now + .seconds(5)
+            while ContinuousClock.now < deadline {
+                if await server.state.receivedLines.contains(where: { $0.hasPrefix(prefix) }) { return true }
+                try? await Task.sleep(for: .milliseconds(15))
+            }
+            return false
+        }
+
+        let bob = await Peer.connect(nick: "bob", server: server)
+        bob.send("PRIVMSG me :\u{1}VERSION\u{1}")
+        #expect(await sent("NOTICE bob :\u{1}VERSION swirc \(swircVersion) (Swift, "))
+        bob.send("PRIVMSG #a :\u{1}PING 12345\u{1}")
+        #expect(await sent("NOTICE bob :\u{1}PING 12345\u{1}"))
+
+        // The first test most people try: asking yourself.
+        client.type("/ctcp me VERSION")
+        #expect(await sent("NOTICE me :\u{1}VERSION swirc \(swircVersion)"))
+        #expect(await eventually { client.lines(.server("test")).contains { $0.text.contains("CTCP VERSION reply from \u{02}me\u{02}: swirc") } })
+
+        // A request we sent to someone else and see again (a bouncer or echo-message) is not answered.
+        let before = await server.state.receivedLines.filter { $0.hasPrefix("NOTICE") }.count
+        client.handle(IRCMessage(parsing: ":me!me@h PRIVMSG bob :\u{1}VERSION\u{1}")!, server: client.servers["test"]!)
+        try? await Task.sleep(for: .milliseconds(200))
+        #expect(await server.state.receivedLines.filter { $0.hasPrefix("NOTICE") }.count == before)
+
+        await client.shutdown()
+        await server.stop()
+    }
+
+    @Test func escapeSequencesFromOthersAreDefusedOnScreenAndInLogs() async throws {
+        let server = try await TestIRCServer.start()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("swirc-logs-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let (client, _) = makeClient(port: server.port, channels: ["#a"]) { config in
+            config.logging.enabled = true
+            config.logging.directory = dir
+        }
+        client.start()
+        #expect(await eventually { client.servers["test"]?.channel("#a")?.joined == true })
+        let bob = await Peer.connect(nick: "bob", server: server)
+        bob.send("JOIN #a")
+        #expect(await eventually { client.servers["test"]?.channel("#a")?.members["bob"] != nil })
+        // A window title, a clipboard write (OSC 52) and a C1 "clear screen".
+        bob.send("PRIVMSG #a :hi\u{1B}]0;owned\u{07}\u{1B}]52;c;aGk=\u{07}\u{9B}2J!")
+        #expect(await eventually { client.lines(a).contains { $0.nick == "bob" } })
+
+        client.focus(client.windows(containing: a)[0])
+        var grid = Grid(width: 100, height: 20)
+        _ = client.draw(into: &grid)
+        #expect(!grid.cells.contains { $0.text.unicodeScalars.contains { CharWidth.isControl($0) } })
+        await client.shutdown()
+
+        let day = Client.formatTime(Date(), format: "%Y-%m-%d")
+        let log = try String(contentsOfFile: "\(dir)/test/#a/\(day).log", encoding: .utf8)
+        #expect(log.contains("<bob> hi\u{241B}]0;owned\u{2407}\u{241B}]52;c;aGk=\u{2407}\u{FFFD}2J!"))
+        #expect(!log.unicodeScalars.contains { ($0.value < 0x20 && $0 != "\n") || (0x7F..<0xA0).contains($0.value) })
+        await server.stop()
+    }
+
     @Test func nicklistScrollsWithShiftPageKeysAndTheWheel() async throws {
         let server = try await TestIRCServer.start()
         let (client, _) = makeClient(port: server.port)

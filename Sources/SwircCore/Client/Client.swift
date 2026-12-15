@@ -301,9 +301,12 @@ public final class Client {
 
     nonisolated static func formatTime(_ date: Date, format: String) -> String {
         guard !format.isEmpty else { return "" }
-        var time = time_t(date.timeIntervalSince1970)
+        // Dates can come from servers. time_t() traps on NaN, infinity or a value out of range,
+        // and localtime_r fails for years it can't represent: show "?" instead.
+        guard let seconds = Int64(exactly: date.timeIntervalSince1970.rounded(.down)) else { return "?" }
+        var time = time_t(seconds)
         var parts = tm()
-        localtime_r(&time, &parts)
+        guard localtime_r(&time, &parts) != nil else { return "?" }
         // CChar is signed on some platforms and unsigned on others; read it as bytes.
         var buffer = [CChar](repeating: 0, count: 128)
         let n = strftime(&buffer, buffer.count, format, &parts)

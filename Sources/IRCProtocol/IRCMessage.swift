@@ -147,14 +147,14 @@ public struct IRCMessage: Sendable, Equatable {
     /// smuggle a second command onto the line.
     public var serialized: String {
         var out = ""
-        if !tags.isEmpty {
-            out += "@"
-            out += tags.keys.sorted().map { key -> String in
-                let value = tags[key]!
-                return value.isEmpty ? key : "\(key)=\(IRCMessage.escapeTagValue(value))"
-            }.joined(separator: ";")
-            out += " "
-        }
+        let tagText = tags.keys.sorted().compactMap { rawKey -> String? in
+            // A key can't hold the characters that end a tag, the tag section or the line.
+            let key = String(String.UnicodeScalarView(rawKey.unicodeScalars.filter { !" ;=\r\n\0".unicodeScalars.contains($0) }))
+            guard !key.isEmpty else { return nil }
+            let value = tags[rawKey]!
+            return value.isEmpty ? key : "\(key)=\(IRCMessage.escapeTagValue(value))"
+        }.joined(separator: ";")
+        if !tagText.isEmpty { out += "@" + tagText + " " }
         if let source { out += ":" + Self.clean(source.description) + " " }
         out += Self.clean(command)
         for (index, rawParam) in params.enumerated() {
@@ -185,6 +185,7 @@ public struct IRCMessage: Sendable, Equatable {
             case "\\": out += "\\\\"
             case "\r": out += "\\r"
             case "\n": out += "\\n"
+            case "\0": continue // no escape exists for NUL, and it may not appear on the wire
             default: out.unicodeScalars.append(scalar)
             }
         }
