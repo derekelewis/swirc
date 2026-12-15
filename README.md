@@ -154,6 +154,11 @@ A buffer shown by a configured window gets no window of its own. In a merged win
 is labelled with where it came from, the status bar shows which channel or query your typing
 goes to, and `Ctrl-X` moves to the next one.
 
+Closing a merged window (`/window close` or `/close`) closes the view, not the conversations:
+its channels stay joined, and each channel or query that no other window shows gets its own
+window back with its scrollback (or goes to the status window when `auto_windows` is off). A
+`[[windows]]` window closed this way comes back on `/reload` or the next start.
+
 ## Keys
 
 | Key | Action |
@@ -199,7 +204,7 @@ first line in the input for editing.
 - `/ignore <nick or mask>`, `/unignore`.
 - `/window new|close|add|remove|name|list|goto|move|show|hide|only|nicklist|target`;
   `/window show 3` splits the screen to show window 3 below the current one.
-- `/close` (`/wc`) closes the window, leaving the channel; `/clear`; `/quote` sends a raw line;
+- `/close` (`/wc`) closes the window, leaving the channel (a merged window keeps its channels); `/clear`; `/quote` sends a raw line;
   `/quit [message]`.
 - `/lastlog [options] <text> [count]` shows the lines in the window that contain some text (see
   Searching scrollback).
