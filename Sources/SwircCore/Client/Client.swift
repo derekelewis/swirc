@@ -50,7 +50,8 @@ public final class Client {
 
     var editor = LineEditor()
     var completion: CompletionState?
-    var pendingPaste: (lines: [String], target: BufferID)?
+    /// A paste waiting for the user to send or cancel it.
+    var pendingPaste: PendingPaste?
     var terminalFocused = true
     var state: PersistentState
     var logger: LogWriter?

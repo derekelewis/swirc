@@ -89,14 +89,22 @@ extension Client {
         say(text, to: target, action: action)
     }
 
+    /// Why messages cannot go to `target` now, or nil when they can.
+    func sendProblem(_ target: BufferID) -> String? {
+        guard let serverName = target.server, let server = servers[serverName], let buffer = buffers[target] else {
+            return "That channel or query is closed"
+        }
+        guard server.status == .connected else { return "Not connected to \(server.name)" }
+        if case .channel = target, server.channel(buffer.name)?.joined != true {
+            return "You are not on \(buffer.name)"
+        }
+        return nil
+    }
+
     func say(_ text: String, to target: BufferID, action: Bool = false, notice: Bool = false) {
         guard let serverName = target.server, let server = servers[serverName], let buffer = buffers[target] else { return }
-        guard server.status == .connected else {
-            error(target, "Not connected to \(server.name)")
-            return
-        }
-        if case .channel = target, server.channel(buffer.name)?.joined != true {
-            error(target, "You are not on \(buffer.name)")
+        if let problem = sendProblem(target) {
+            error(target, problem)
             return
         }
         var prefix = ""

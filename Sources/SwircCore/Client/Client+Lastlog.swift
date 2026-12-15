@@ -219,11 +219,16 @@ extension Client {
 
     /// Adds an information line that belongs to /lastlog output: shown only in `window`.
     func printLastlog(_ text: String, in window: Window) {
+        printWindowOnly(text, in: window, isLastlog: true)
+    }
+
+    /// Adds an information line to `window` alone: not to a buffer, other windows or the logs.
+    func printWindowOnly(_ text: String, in window: Window, isLastlog: Bool = false) {
         lineSequence += 1
         let now = environment.now()
         let line = Line(seq: lineSequence, time: now, timestamp: timestamp(now), kind: .info, nick: nil, prefix: "",
                         text: text, highlight: false, own: false, source: window.activeTarget ?? .status, label: "",
-                        isLastlog: true, labelOverride: false)
+                        isLastlog: isLastlog, labelOverride: false)
         window.lines.append(line)
     }
 

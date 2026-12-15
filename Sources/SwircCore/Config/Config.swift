@@ -74,8 +74,13 @@ public struct UIConfig: Sendable, Equatable {
     public var autoWindows = true
     /// Text added after a nick completed at the start of the line.
     public var completionSuffix = ": "
-    /// Ask before sending a paste with more lines than this.
+    /// Ask before sending a paste that makes more messages than this (a long line counts once
+    /// for each message it is split into).
     public var pasteConfirmLines = 1
+    /// Keys that arrive within this many milliseconds of each other are read as one burst, and a
+    /// burst of several lines is taken as a paste. This catches pastes in terminals that do not
+    /// use bracketed paste mode. 0 turns it off.
+    public var pasteDetectMilliseconds = 20
     /// New query windows a server's private messages may open per minute (0: no limit). Past
     /// that, messages from more new nicks show in the server window until a quiet minute.
     public var newQueriesPerMinute = 5
@@ -235,6 +240,7 @@ public struct Config: Sendable, Equatable {
             config.ui.autoWindows = try ui.bool("auto_windows") ?? config.ui.autoWindows
             config.ui.completionSuffix = try ui.string("completion_suffix") ?? config.ui.completionSuffix
             config.ui.pasteConfirmLines = try ui.int("paste_confirm_lines", range: 1...10_000) ?? config.ui.pasteConfirmLines
+            config.ui.pasteDetectMilliseconds = try ui.int("paste_detect_ms", range: 0...1000) ?? config.ui.pasteDetectMilliseconds
             config.ui.newQueriesPerMinute = try ui.int("new_queries_per_minute", range: 0...10_000) ?? config.ui.newQueriesPerMinute
             try ui.finish()
         }

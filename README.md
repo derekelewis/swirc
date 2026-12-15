@@ -74,7 +74,8 @@ nicklist_width = 16
 scrollback_lines = 5000
 auto_windows = true         # a window per channel and query, unless a [[windows]] entry claims it
 completion_suffix = ": "    # added after a nick completed at the start of the line
-paste_confirm_lines = 1     # pastes with more lines than this ask before sending
+paste_confirm_lines = 1     # pastes that make more messages than this ask before sending
+paste_detect_ms = 20        # without bracketed paste, keys this close together are a burst (0: off)
 new_queries_per_minute = 5  # past this, private messages from new nicks wait in the server window (0: no limit)
 
 [notify]
@@ -201,8 +202,31 @@ On a Mac keyboard `PgUp` and `PgDn` are `Fn-↑` and `Fn-↓`. If a key does not
 `swirc --show-keys` in the same terminal: it prints what the terminal sends for each key, scroll
 or paste and how swirc reads it (`q` quits).
 
-Pasting several lines asks first: `Enter` sends them, `Esc` cancels, `E` keeps only the
-first line in the input for editing.
+### Pasting
+
+A paste of one line goes into the input line to edit or send. A paste of several lines goes to
+the current channel or query, one message per line, but first swirc asks, as irssi does:
+
+| Key | Action |
+| --- | --- |
+| `Ctrl-K` | send the lines |
+| `Ctrl-C`, `Esc`, `Ctrl-G` | cancel; what you had typed stays in the input line |
+| `Ctrl-P` | show the lines in the window (not logged), to read before deciding |
+| `Ctrl-E` | put the lines in the input line joined into one, to edit |
+| `PgUp`, `PgDn` | scroll, to read what `Ctrl-P` showed |
+
+`Enter` and other keys do nothing while the question is up, so a line break that arrives late
+from the paste itself cannot send it. The question counts messages: a line too long for one IRC
+message counts once for each message it will be split into, and `paste_confirm_lines` sets how
+many messages go without asking (1, the default, asks for every paste of several lines). Text
+you had typed joins the paste where the cursor was.
+
+swirc knows a paste when the terminal marks it (bracketed paste mode, which most terminals and
+tmux support). In a terminal that doesn't, it goes by timing: keys that arrive within
+`paste_detect_ms` of each other are read together, and two or more lines of text, or 200
+characters, in one go is a paste, since nobody types that fast. Text that keeps arriving while
+the question is up is added to the paste. `swirc --show-keys` shows how a paste reaches swirc in
+your terminal.
 
 ## Commands
 

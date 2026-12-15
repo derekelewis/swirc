@@ -100,12 +100,18 @@ func showKeyEvents() async throws {
     defer { terminal.restore() }
     terminal.write("swirc key viewer. Press keys, scroll or paste to see what this terminal sends.\r\n")
     terminal.write("Press q or Ctrl-C to quit.\r\n\r\n")
-    let reader = InputReader()
+    let reader = InputReader(burstMilliseconds: Int32(UIConfig().pasteDetectMilliseconds))
     var decoder = KeyDecoder()
     for await chunk in reader.chunks {
         let events = decoder.feed(chunk)
-        let read = events.isEmpty ? "(nothing yet)" : events.map(\.description).joined(separator: ", ")
+        var read = events.isEmpty ? "(nothing yet)" : events.map(\.description).joined(separator: ", ")
+        // What swirc makes of a paste in a terminal without bracketed paste mode.
+        var timedPaste = false
+        if let text = PasteDetector.text(of: events), PasteDetector.isPaste(text) {
+            timedPaste = true
+            read = "paste of \(text.count) characters, told from typing by timing"
+        }
         terminal.write("\(KeyDecoder.describeBytes(chunk))  ->  \(read)\r\n")
-        if events.contains(.key(KeyPress(.character("q")))) || events.contains(.key(.ctrl("c"))) { break }
+        if !timedPaste, events.contains(.key(KeyPress(.character("q")))) || events.contains(.key(.ctrl("c"))) { break }
     }
 }
