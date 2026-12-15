@@ -140,7 +140,7 @@ func hostileMessage(_ command: String, _ rng: inout SplitMix64) -> IRCMessage {
         let server = try #require(client.servers["test"])
         server.status = .connected
         server.nick = "me"
-        let numerics = (0..<1000).map { String(format: "%03d", $0) }
+        let numerics = (0..<1000).map { n in String(repeating: "0", count: 3 - String(n).count) + String(n) }
 
         func draw(_ width: Int, _ height: Int) {
             var grid = Grid(width: width, height: height)

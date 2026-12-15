@@ -123,7 +123,8 @@ import Testing
     @Test func secretsResolveFromEnvironmentAndCommands() throws {
         #expect(try Secret.plain("a").resolve() == "a")
         #expect(try Secret.command("printf 'from-command\\n'").resolve() == "from-command")
-        setenv("SWIRC_TEST_SECRET", "from-env", 1)
+        // The strings are passed to libc as C strings that live for the call; setenv copies them.
+        unsafe setenv("SWIRC_TEST_SECRET", "from-env", 1)
         #expect(try Secret.environment("SWIRC_TEST_SECRET").resolve() == "from-env")
         #expect(throws: ConfigError.self) { try Secret.environment("SWIRC_TEST_UNSET_VARIABLE").resolve() }
         #expect(throws: ConfigError.self) { try Secret.command("exit 3").resolve() }

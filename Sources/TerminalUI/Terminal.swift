@@ -5,6 +5,7 @@ import Glibc
 #elseif canImport(Musl)
 import Musl
 #endif
+import Synchronization
 
 /// Escape sequences that put the terminal into and out of full-screen application mode.
 public enum TerminalModes {
@@ -14,20 +15,21 @@ public enum TerminalModes {
 }
 
 // State the crash handlers need; signal handlers cannot capture context.
+
+/// The settings to restore. Written once by `Terminal.start()`, before any handler that reads it
+/// is installed, and never again, so the unsynchronized reads in handlers are fine.
 nonisolated(unsafe) private var savedTerminalState: termios?
-nonisolated(unsafe) private var fullscreenActive = false
-nonisolated(unsafe) private var leaveBytes: [UInt8] = Array(TerminalModes.leave.utf8)
+/// True while the terminal is in full-screen mode. Lock-free, so a signal handler may use it.
+private let fullscreenActive = Atomic<Bool>(false)
+private let leaveBytes: [UInt8] = Array(TerminalModes.leave.utf8)
 
 /// Restores the terminal from inside a signal handler or exit handler (async-signal-safe calls only).
 private func emergencyRestore() {
-    if fullscreenActive {
-        leaveBytes.withUnsafeBytes { buffer in
-            _ = write(STDOUT_FILENO, buffer.baseAddress, buffer.count)
-        }
-        fullscreenActive = false
+    if fullscreenActive.exchange(false, ordering: .sequentiallyConsistent) {
+        POSIX.writeAll(STDOUT_FILENO, leaveBytes.span)
     }
-    if var state = savedTerminalState {
-        _ = tcsetattr(STDIN_FILENO, TCSAFLUSH, &state)
+    if let state = unsafe savedTerminalState {
+        POSIX.setTerminalAttributes(STDIN_FILENO, state)
     }
 }
 
@@ -55,33 +57,31 @@ public final class Terminal {
     /// at exit, and on fatal signals.
     public func start() throws {
         guard Terminal.isInteractive else { throw TerminalError.notATerminal }
-        var state = termios()
-        guard tcgetattr(STDIN_FILENO, &state) == 0 else {
+        guard let state = POSIX.terminalAttributes(STDIN_FILENO) else {
             throw TerminalError.system("tcgetattr failed: errno \(errno)")
         }
-        if savedTerminalState == nil { savedTerminalState = state }
+        // The only write, and it happens before the handlers that read it are installed.
+        if unsafe savedTerminalState == nil { unsafe savedTerminalState = state }
+        // Globals are created on first use; create these now rather than inside a signal handler.
+        _ = leaveBytes.count
+        _ = fullscreenActive.load(ordering: .sequentiallyConsistent)
         try enableRawMode()
         Terminal.installExitHandlers()
         write(TerminalModes.enter)
-        fullscreenActive = true
+        fullscreenActive.store(true, ordering: .sequentiallyConsistent)
     }
 
     /// Re-enters raw and full-screen mode, for example after the process resumes from Ctrl-Z.
     public func resume() throws {
         try enableRawMode()
         write(TerminalModes.enter)
-        fullscreenActive = true
+        fullscreenActive.store(true, ordering: .sequentiallyConsistent)
     }
 
     private func enableRawMode() throws {
-        guard var raw = savedTerminalState else { return }
-        cfmakeraw(&raw)
+        guard let saved = unsafe savedTerminalState else { return }
         // Keep output post-processing off (we position everything explicitly) but read byte by byte.
-        withUnsafeMutableBytes(of: &raw.c_cc) { cc in
-            cc[Int(VMIN)] = 1
-            cc[Int(VTIME)] = 0
-        }
-        guard tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) == 0 else {
+        guard POSIX.setTerminalAttributes(STDIN_FILENO, POSIX.rawMode(from: saved)) else {
             throw TerminalError.system("tcsetattr failed: errno \(errno)")
         }
     }
@@ -93,34 +93,22 @@ public final class Terminal {
 
     /// Rows and columns; falls back to 24x80.
     public func size() -> (rows: Int, columns: Int) {
-        var ws = winsize()
-        if ioctl(STDOUT_FILENO, UInt(TIOCGWINSZ), &ws) == 0, ws.ws_row > 0, ws.ws_col > 0 {
-            return (Int(ws.ws_row), Int(ws.ws_col))
+        if let size = POSIX.windowSize(STDOUT_FILENO), size.ws_row > 0, size.ws_col > 0 {
+            return (Int(size.ws_row), Int(size.ws_col))
         }
         return (24, 80)
     }
 
     /// Writes all of `text` to standard output.
     public func write(_ text: String) {
-        var bytes = Array(text.utf8)
-        var offset = 0
-        while offset < bytes.count {
-            let n = bytes.withUnsafeMutableBytes { buffer in
-                Glibc_or_Darwin_write(STDOUT_FILENO, buffer.baseAddress! + offset, buffer.count - offset)
-            }
-            if n < 0 {
-                if errno == EINTR || errno == EAGAIN { continue }
-                return
-            }
-            offset += n
-        }
+        let bytes = Array(text.utf8)
+        POSIX.writeAll(STDOUT_FILENO, bytes.span)
     }
 
-    nonisolated(unsafe) private static var handlersInstalled = false
+    private static let handlersInstalled = Atomic<Bool>(false)
 
     private static func installExitHandlers() {
-        guard !handlersInstalled else { return }
-        handlersInstalled = true
+        guard !handlersInstalled.exchange(true, ordering: .sequentiallyConsistent) else { return }
         atexit { emergencyRestore() }
         for sig in [SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT, SIGTRAP] {
             signal(sig) { received in
@@ -130,9 +118,4 @@ public final class Terminal {
             }
         }
     }
-}
-
-@inline(always)
-private func Glibc_or_Darwin_write(_ fd: Int32, _ buffer: UnsafeMutableRawPointer, _ count: Int) -> Int {
-    write(fd, buffer, count)
 }

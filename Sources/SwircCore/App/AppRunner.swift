@@ -49,11 +49,12 @@ public final class AppRunner {
                     client.handleInput(event)
                 }
             }
-            self.finish(0) // standard input closed
+            // The stream ends when standard input closes, or when run() cancels this task on its way out.
+            if !Task.isCancelled { self.finish(0) }
         }
         let clockTask = Task { @MainActor [unowned self] in
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(1))
+            while true {
+                do { try await Task.sleep(for: .seconds(1)) } catch { return } // cancelled by run()
                 // Redraw when the clock or a reconnect countdown changes.
                 let minute = Client.formatTime(Date(), format: "%H:%M")
                 if minute != self.lastMinute || client.hasCountdown {
@@ -67,6 +68,9 @@ public final class AppRunner {
         defer {
             clockTask.cancel()
             inputTask.cancel()
+            // Both hold unowned references to self: let them finish before run() returns.
+            await clockTask.value
+            await inputTask.value
             renderNow()
             await client.shutdown(message: client.quitMessage)
             for source in signalSources { source.cancel() }
@@ -146,13 +150,14 @@ public final class AppRunner {
         terminal.restore()
         // Stop until the shell resumes us with SIGCONT. The main actor may run on a dispatch
         // thread that blocks job-control signals, so unblock SIGTSTP here for the raise.
+        // Each call gets the address of a local sigset_t for that call only.
         var stopSignal = sigset_t()
-        sigemptyset(&stopSignal)
-        sigaddset(&stopSignal, SIGTSTP)
+        unsafe sigemptyset(&stopSignal)
+        unsafe sigaddset(&stopSignal, SIGTSTP)
         var previousMask = sigset_t()
-        pthread_sigmask(SIG_UNBLOCK, &stopSignal, &previousMask)
+        unsafe pthread_sigmask(SIG_UNBLOCK, &stopSignal, &previousMask)
         raise(SIGTSTP)
-        pthread_sigmask(SIG_SETMASK, &previousMask, nil)
+        unsafe pthread_sigmask(SIG_SETMASK, &previousMask, nil)
         try? terminal.resume()
         renderer.invalidate()
         renderNow()
