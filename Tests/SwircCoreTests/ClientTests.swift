@@ -194,6 +194,121 @@ extension Client {
         await server.stop()
     }
 
+    /// Sends a PING through the client and waits for it, so anything the client sent before has
+    /// reached the server.
+    func sync(_ client: Client, _ server: TestIRCServer) async -> Bool {
+        client.type("/quote PING swirc-sync")
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline {
+            if await server.state.receivedLines.contains(where: { $0.hasPrefix("PING") && $0.contains("swirc-sync") }) {
+                return true
+            }
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        return false
+    }
+
+    @Test func closingAMergedWindowKeepsItsChannels() async throws {
+        let server = try await TestIRCServer.start()
+        let (client, _) = makeClient(port: server.port) { config in
+            config.windows = [WindowConfig(name: "chat", buffers: ["channel:test/#*", "list:test"])]
+        }
+        client.start()
+        #expect(await eventually { client.servers["test"]?.channel("#b")?.joined == true })
+        let bob = await Peer.connect(nick: "bob", server: server)
+        bob.send("JOIN #a")
+        #expect(await eventually { client.servers["test"]?.channel("#a")?.members["bob"] != nil })
+        bob.send("PRIVMSG #a :before the close")
+        #expect(await eventually { client.lines(a).contains { $0.text == "before the close" } })
+        let list = BufferID.channelList(server: "test")
+        client.ensureBuffer(list, name: "list:test")
+        #expect(client.windows.count == 2)
+
+        let chat = client.windows[1]
+        client.focus(chat)
+        client.type("/window close")
+
+        // The view is gone; the channels are still joined and each has its own window again,
+        // with its scrollback. The channel list closed with the window.
+        #expect(!client.windows.contains { $0 === chat })
+        #expect(client.windows.map { client.windowTitle($0) } == ["status", "#a", "#b"])
+        let windowA = try #require(client.windows(containing: a).first)
+        #expect(windowA.lines.elements.contains { $0.text == "before the close" })
+        #expect(client.windows(containing: b).count == 1)
+        #expect(client.buffers[list] == nil)
+        #expect(client.servers["test"]?.channel("#a")?.joined == true)
+        #expect(client.servers["test"]?.channel("#b")?.joined == true)
+        // The note shows in the window the screen falls back to.
+        #expect(client.focusedWindow === client.statusWindow)
+        #expect(client.statusWindow.lines.elements.contains { $0.text == "Closed window 2 (chat); #a is now window 2, #b is now window 3" })
+        #expect(await sync(client, server))
+        #expect(await !server.state.receivedLines.contains { $0.hasPrefix("PART") })
+
+        // New messages show in the channel's own window.
+        bob.send("PRIVMSG #a :after the close")
+        #expect(await eventually { windowA.lines.elements.contains { $0.text == "after the close" } })
+
+        // /list opens a window again.
+        client.focus(client.statusWindow)
+        client.type("/list -cached")
+        #expect(client.windows(containing: list).count == 1)
+
+        await client.shutdown()
+        await server.stop()
+    }
+
+    @Test func closeOnARuntimeMergedWindowKeepsItsChannels() async throws {
+        let server = try await TestIRCServer.start()
+        let (client, _) = makeClient(port: server.port)
+        client.start()
+        #expect(await eventually { client.servers["test"]?.channel("#b")?.joined == true })
+        #expect(client.windows.count == 3)
+
+        // Merge #b into #a's window, then close it with /close.
+        client.focus(try #require(client.windows(containing: a).first))
+        client.type("/window add channel:test/#b")
+        #expect(client.windows.count == 2)
+        client.type("/close")
+
+        #expect(client.windows.map { client.windowTitle($0) } == ["status", "#a", "#b"])
+        #expect(client.servers["test"]?.channel("#a")?.joined == true)
+        #expect(client.servers["test"]?.channel("#b")?.joined == true)
+        #expect(await sync(client, server))
+        #expect(await !server.state.receivedLines.contains { $0.hasPrefix("PART") })
+
+        // Closing a plain channel window still leaves the channel.
+        client.focus(try #require(client.windows(containing: b).first))
+        client.type("/close")
+        #expect(await received(server, "PART #b"))
+
+        await client.shutdown()
+        await server.stop()
+    }
+
+    @Test func closingAMergedWindowWithoutAutoWindowsUsesTheStatusWindow() async throws {
+        let server = try await TestIRCServer.start()
+        let (client, _) = makeClient(port: server.port) { config in
+            config.ui.autoWindows = false
+            config.windows = [WindowConfig(name: "chat", buffers: ["channel:test/#*"])]
+        }
+        client.start()
+        #expect(await eventually { client.servers["test"]?.channel("#b")?.joined == true })
+        #expect(client.windows.count == 2)
+
+        client.focus(client.windows[1])
+        client.type("/window close")
+
+        #expect(client.windows.count == 1)
+        #expect(client.windows(containing: a).map(\.id) == [client.statusWindow.id])
+        #expect(client.windows(containing: b).map(\.id) == [client.statusWindow.id])
+        #expect(client.statusWindow.lines.elements.contains { $0.text == "Closed window 2 (chat); #a is now in the status window, #b is now in the status window" })
+        #expect(await sync(client, server))
+        #expect(await !server.state.receivedLines.contains { $0.hasPrefix("PART") })
+
+        await client.shutdown()
+        await server.stop()
+    }
+
     @Test func notifiesWhenAWatchedNickComesOnline() async throws {
         let server = try await TestIRCServer.start()
         let (client, capture) = makeClient(port: server.port, channels: []) { config in

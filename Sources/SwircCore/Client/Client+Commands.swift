@@ -39,7 +39,7 @@ extension Client {
         CommandHelp(names: ["back"], usage: "/back", summary: "Clear away"),
         CommandHelp(names: ["list"], usage: "/list [-min N] [-max N] [-sort users|name] [-cached] [filter]", summary: "Browse the server's channel list"),
         CommandHelp(names: ["window", "win", "w"], usage: "/window new|close|add|remove|name|list|goto|move|show|hide|only|next|prev|nicklist|target", summary: "Manage windows (see /help window)"),
-        CommandHelp(names: ["close", "wc"], usage: "/close", summary: "Close the window (parts a channel, closes a query)"),
+        CommandHelp(names: ["close", "wc"], usage: "/close", summary: "Close the window (parts a channel, closes a query; a merged window keeps them)"),
         CommandHelp(names: ["clear"], usage: "/clear", summary: "Clear the window's scrollback"),
         CommandHelp(names: ["lastlog"], usage: "/lastlog [options] <text> [count]", summary: "Show the lines in this window that contain text (see /help lastlog)"),
         CommandHelp(names: ["notify"], usage: "/notify [add|del] [nick...]", summary: "Show or change the global notify list"),
@@ -384,6 +384,7 @@ extension Client {
             if topic == "window" || topic == "win" || topic == "w" {
                 for line in [
                     "/window new [name]      create an empty window",
+                    "/window close           close this window; a merged window's channels and queries stay and get their own windows back",
                     "/window add <pattern>   show buffers matching a pattern here (channel:server/#name, query:server/nick, server:name, status; * and ? glob)",
                     "/window remove <pattern>",
                     "/window name <name>     rename the window",
@@ -694,7 +695,16 @@ extension Client {
             if windows.contains(where: { $0 === window }) { closeWindow(window) }
             return
         }
-        closeWindow(window)
+        // A merged window: close the view and leave its channels and queries as they are.
+        let closed = "Closed window \(windowNumber(window))" + (window.name.map { " (\($0))" } ?? "")
+        let rehomed = closeWindow(window)
+        guard !rehomed.isEmpty else { return }
+        let places = rehomed.map { id -> String in
+            guard let home = windows(containing: id).first else { return label(for: id) }
+            return home.isStatus ? "\(label(for: id)) is now in the status window"
+                                 : "\(label(for: id)) is now window \(windowNumber(home))"
+        }
+        info(outputBuffer, closed + "; " + places.joined(separator: ", "))
     }
 
     func cycleWindow(_ step: Int) {

@@ -212,8 +212,14 @@ public final class Client {
         focus(windows[number - 1])
     }
 
-    func closeWindow(_ window: Window) {
-        guard !window.isStatus, let index = windows.firstIndex(where: { $0 === window }) else { return }
+    /// Closes a window. Closing a merged window closes the view, not the conversations: each
+    /// channel or query that no other window shows gets a window of its own again (or goes to the
+    /// status window when `auto_windows` is off), with its scrollback. A channel list that no
+    /// other window shows is closed. Returns the channels and queries that got a new home.
+    @discardableResult
+    func closeWindow(_ window: Window) -> [BufferID] {
+        guard !window.isStatus, let index = windows.firstIndex(where: { $0 === window }) else { return [] }
+        let shown = windowTargets(window)
         windows.remove(at: index)
         // Panes that showed it fall back to a neighbour, or go away when others remain.
         for i in panes.indices.reversed() where panes[i].windowID == window.id {
@@ -224,7 +230,17 @@ public final class Client {
                 panes[i].windowID = windows[max(0, index - 1)].id
             }
         }
+        var rehomed: [BufferID] = []
+        for id in shown where windows(containing: id).isEmpty {
+            if id.isList {
+                removeBuffer(id)
+            } else {
+                ensureWindow(for: id)
+                rehomed.append(id)
+            }
+        }
         environment.requestRender()
+        return rehomed
     }
 
     // MARK: Buffers and lines
