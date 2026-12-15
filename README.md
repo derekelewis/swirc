@@ -89,6 +89,9 @@ enabled = true
 directory = "~/.local/share/swirc/logs"
 strip_formatting = true
 
+[ctcp]
+version = false             # true answers CTCP VERSION (it names swirc and your OS)
+
 [aliases]                   # see Aliases below; /alias adds more while swirc runs
 ns = "/msg NickServ $*"
 slap = "/me slaps $0 around a bit with a large trout"
@@ -131,7 +134,7 @@ certificate file), `autoconnect`, `log`, `quit_message`, `reconnect`, `user`, `r
 `/reload` reads the config file again while swirc runs. If the file has an error, swirc shows it
 and keeps the settings it has.
 
-- `[aliases]`, `[ui]`, `[notify]`, `[logging]` and `quit_message` apply at once. Old lines take a
+- `[aliases]`, `[ui]`, `[notify]`, `[logging]`, `[ctcp]` and `quit_message` apply at once. Old lines take a
   new timestamp format, and a smaller `scrollback_lines` drops the oldest lines.
 - New `[[servers]]` are added, and connect if `autoconnect` is on. Channels added to a server's
   `channels` are joined straight away.

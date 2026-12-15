@@ -531,11 +531,35 @@ extension Client {
         #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
     }
 
-    @Test func answersCTCPRequestsIncludingOnesToYourself() async throws {
+    @Test func ctcpVersionIsNotAnsweredByDefault() async throws {
         let server = try await TestIRCServer.start()
         defer { await server.stop() }
         let (client, _) = makeClient(port: server.port)
         defer { await client.shutdown() }
+        client.start()
+        #expect(await eventually { client.servers["test"]?.channel("#b")?.joined == true })
+        func notices() async -> [String] { await server.state.receivedLines.filter { $0.hasPrefix("NOTICE bob") } }
+
+        let bob = await Peer.connect(nick: "bob", server: server)
+        bob.send("PRIVMSG me :\u{1}VERSION\u{1}")
+        bob.send("PRIVMSG me :\u{1}CLIENTINFO\u{1}")
+        bob.send("PRIVMSG me :\u{1}PING 42\u{1}")
+        // The PING reply comes after anything a VERSION request would have sent.
+        let deadline = ContinuousClock.now + .seconds(5)
+        while ContinuousClock.now < deadline, await !notices().contains(where: { $0.contains("PING 42") }) {
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        #expect(await notices() == ["NOTICE bob :\u{1}CLIENTINFO ACTION CLIENTINFO PING TIME\u{1}",
+                                    "NOTICE bob :\u{1}PING 42\u{1}"])
+        #expect(client.lines(.server("test")).contains { $0.text.contains("VERSION\u{02} request from bob (not answered") })
+
+        await client.shutdown()
+        await server.stop()
+    }
+
+    @Test func answersCTCPRequestsIncludingOnesToYourself() async throws {
+        let server = try await TestIRCServer.start()
+        let (client, _) = makeClient(port: server.port) { config in config.ctcp.version = true }
         client.start()
         #expect(await eventually { client.servers["test"]?.channel("#b")?.joined == true })
         func sent(_ prefix: String) async -> Bool {

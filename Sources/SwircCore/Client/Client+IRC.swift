@@ -359,7 +359,9 @@ extension Client {
     }
 
     func answerCTCP(_ ctcp: CTCPMessage, from source: IRCSource, server: ServerState, time: Date?) {
-        info(.server(server.name), "CTCP \u{02}\(ctcp.command)\u{02} request from \(source.nick)", time: time)
+        let answersVersion = config.ctcp.version
+        let unanswered = ctcp.command == "VERSION" && !answersVersion ? " (not answered: [ctcp] version = true answers it)" : ""
+        info(.server(server.name), "CTCP \u{02}\(ctcp.command)\u{02} request from \(source.nick)\(unanswered)", time: time)
         let now = environment.now()
         server.ctcpReplies.removeAll { now.timeIntervalSince($0) > 10 }
         guard server.ctcpReplies.count < 3 else { return }
@@ -371,13 +373,13 @@ extension Client {
             #else
             let os = "Linux"
             #endif
-            reply = "swirc \(swircVersion) (Swift, \(os))"
+            reply = answersVersion ? "swirc \(swircVersion) (Swift, \(os))" : nil
         case "PING":
             reply = ctcp.argument ?? ""
         case "TIME":
             reply = Self.formatTime(now, format: "%a %b %d %H:%M:%S %Y")
         case "CLIENTINFO":
-            reply = "ACTION CLIENTINFO PING TIME VERSION"
+            reply = answersVersion ? "ACTION CLIENTINFO PING TIME VERSION" : "ACTION CLIENTINFO PING TIME"
         default:
             reply = nil
         }

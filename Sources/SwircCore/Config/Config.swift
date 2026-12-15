@@ -105,6 +105,13 @@ public struct LoggingConfig: Sendable, Equatable {
     public init() {}
 }
 
+public struct CTCPConfig: Sendable, Equatable {
+    /// Answer CTCP VERSION. Off by default: the reply tells anyone which client and operating
+    /// system you use.
+    public var version = false
+    public init() {}
+}
+
 public struct SASLSettings: Sendable, Equatable {
     public enum Mechanism: String, Sendable, Equatable { case plain, external }
     public var mechanism: Mechanism
@@ -160,6 +167,7 @@ public struct Config: Sendable, Equatable {
     public var ui = UIConfig()
     public var notify = NotifyConfig()
     public var logging = LoggingConfig()
+    public var ctcp = CTCPConfig()
     public var servers: [ServerConfig] = []
     public var windows: [WindowConfig] = []
     /// `[aliases]`: command aliases by lowercased name (see `/help alias`).
@@ -248,6 +256,10 @@ public struct Config: Sendable, Equatable {
             config.logging.directory = try logging.string("directory") ?? config.logging.directory
             config.logging.stripFormatting = try logging.bool("strip_formatting") ?? true
             try logging.finish()
+        }
+        if let ctcp = try root.table("ctcp") {
+            config.ctcp.version = try ctcp.bool("version") ?? config.ctcp.version
+            try ctcp.finish()
         }
         if let aliases = try root.table("aliases") {
             config.aliases = try readAliases(aliases)
@@ -416,6 +428,9 @@ public struct Config: Sendable, Equatable {
     [logging]
     enabled = true
     directory = "~/.local/share/swirc/logs"
+
+    [ctcp]
+    version = false             # true answers CTCP VERSION with swirc's version and your OS
 
     [[servers]]
     name = "libera"
