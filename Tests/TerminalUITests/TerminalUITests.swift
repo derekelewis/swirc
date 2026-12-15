@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import TerminalUI
 
@@ -221,5 +222,122 @@ import Testing
         _ = e.handle(KeyPress(.home))
         let (_, home) = e.layout(width: 10)
         #expect(home == 0)
+    }
+}
+
+@Suite struct PasteDetectorTests {
+    func events(_ text: String) -> [InputEvent] {
+        var decoder = KeyDecoder()
+        return decoder.feed(Array(text.utf8))
+    }
+
+    @Test func burstsOfSeveralLinesArePastes() throws {
+        let text = try #require(PasteDetector.text(of: events("one\rtwo\r")))
+        #expect(text == "one\ntwo\n")
+        #expect(PasteDetector.isPaste(text))
+        #expect(PasteDetector.isPaste(try #require(PasteDetector.text(of: events("one\r\nt")))))
+        #expect(PasteDetector.isPaste(String(repeating: "x", count: PasteDetector.longRun)))
+    }
+
+    @Test func typingThatArrivesTogetherIsNotAPaste() throws {
+        // A slow connection can bunch a word and Enter together; that line is still sent.
+        #expect(!PasteDetector.isPaste(try #require(PasteDetector.text(of: events("ok\r")))))
+        #expect(!PasteDetector.isPaste(try #require(PasteDetector.text(of: events("ok\r\r")))))
+        #expect(!PasteDetector.isPaste(try #require(PasteDetector.text(of: events("\rok")))))
+        // One key, editing keys and escape sequences are never text.
+        #expect(PasteDetector.text(of: events("a")) == nil)
+        #expect(PasteDetector.text(of: events("ab\u{7F}\rc\r")) == nil)
+        #expect(PasteDetector.text(of: events("a\r\u{1B}[A")) == nil)
+        #expect(PasteDetector.text(of: events("a\u{1B}b\rc")) == nil)
+        #expect(PasteDetector.text(of: [.paste("a\nb"), .key(KeyPress(.enter))]) == nil)
+    }
+
+    @Test func keepsTabsAndFormattingCodes() {
+        #expect(PasteDetector.text(of: events("\u{02}b\u{02}\tc\u{03}4\u{1F}")) == "\u{02}b\u{02}\tc\u{03}4\u{1F}")
+        #expect(PasteDetector.text(of: events("a\u{00}")) == "a\u{00}")
+    }
+
+    @Test func readerWaitsForMoreOnlyWhenAChunkCouldBeAPaste() {
+        #expect(!InputReader.mayStartPaste(Array("a".utf8), filledBuffer: false))
+        #expect(!InputReader.mayStartPaste(Array("\r".utf8), filledBuffer: false))
+        #expect(!InputReader.mayStartPaste(Array("\u{1B}[A".utf8), filledBuffer: false))
+        #expect(!InputReader.mayStartPaste(Array("\u{1B}[<65;10;20M\u{1B}[<65;10;20M".utf8), filledBuffer: false))
+        #expect(InputReader.mayStartPaste(Array("a\r".utf8), filledBuffer: false))
+        #expect(InputReader.mayStartPaste(Array("a long line with no break".utf8), filledBuffer: false))
+        #expect(InputReader.mayStartPaste(Array("abc".utf8), filledBuffer: true))
+    }
+}
+
+/// A pipe standing in for the terminal.
+final class TestPipe: Sendable {
+    let readEnd: Int32
+    let writeEnd: Int32
+
+    init() {
+        var fds: [Int32] = [0, 0]
+        _ = unsafe pipe(&fds)
+        readEnd = fds[0]
+        writeEnd = fds[1]
+    }
+
+    func send(_ text: String) {
+        let bytes = Array(text.utf8)
+        _ = bytes.withUnsafeBytes { unsafe write(writeEnd, $0.baseAddress, $0.count) }
+    }
+
+    func finish() {
+        _ = close(writeEnd)
+    }
+}
+
+@Suite struct InputReaderTests {
+    func readAll(_ reader: InputReader) async -> [String] {
+        var chunks: [String] = []
+        for await chunk in reader.chunks { chunks.append(String(decoding: chunk, as: UTF8.self)) }
+        return chunks
+    }
+
+    @Test func aPasteThatArrivesInPiecesIsOneChunk() async throws {
+        let pipe = TestPipe()
+        let reader = InputReader(fileDescriptor: pipe.readEnd, burstMilliseconds: 300)
+        let all = Task { await readAll(reader) }
+        pipe.send("line one\rline ")
+        try await Task.sleep(for: .milliseconds(30))
+        pipe.send("two\rline three")
+        try await Task.sleep(for: .milliseconds(30))
+        pipe.send("\r")
+        try await Task.sleep(for: .milliseconds(900))
+        pipe.send("x")
+        try await Task.sleep(for: .milliseconds(100))
+        pipe.finish()
+        #expect(await all.value == ["line one\rline two\rline three\r", "x"])
+    }
+
+    @Test func keysAreNotHeldBack() async throws {
+        let pipe = TestPipe()
+        let reader = InputReader(fileDescriptor: pipe.readEnd, burstMilliseconds: 300)
+        let all = Task { await readAll(reader) }
+        // Single keys and escape sequences go out at once, even close together.
+        pipe.send("a")
+        try await Task.sleep(for: .milliseconds(30))
+        pipe.send("\u{1B}[A")
+        try await Task.sleep(for: .milliseconds(30))
+        pipe.send("\r")
+        try await Task.sleep(for: .milliseconds(30))
+        pipe.finish()
+        #expect(await all.value == ["a", "\u{1B}[A", "\r"])
+    }
+
+    @Test func noWindowNoWaiting() async throws {
+        let pipe = TestPipe()
+        let reader = InputReader(fileDescriptor: pipe.readEnd)
+        #expect(reader.burstMilliseconds == 0)
+        let all = Task { await readAll(reader) }
+        pipe.send("one\rtwo")
+        try await Task.sleep(for: .milliseconds(50))
+        pipe.send("\rthree\r")
+        try await Task.sleep(for: .milliseconds(50))
+        pipe.finish()
+        #expect(await all.value == ["one\rtwo", "\rthree\r"])
     }
 }

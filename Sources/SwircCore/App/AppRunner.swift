@@ -41,13 +41,13 @@ public final class AppRunner {
         client.start(autoconnect: autoconnect)
         renderNow()
 
-        let reader = InputReader()
+        let reader = InputReader(burstMilliseconds: Int32(config.ui.pasteDetectMilliseconds))
         let inputTask = Task { @MainActor [unowned self] in
             var decoder = KeyDecoder()
             for await chunk in reader.chunks {
-                for event in decoder.feed(chunk) {
-                    client.handleInput(event)
-                }
+                client.handleInput(burst: decoder.feed(chunk))
+                // Follow /reload.
+                reader.burstMilliseconds = Int32(client.config.ui.pasteDetectMilliseconds)
             }
             // The stream ends when standard input closes, or when run() cancels this task on its way out.
             if !Task.isCancelled { self.finish(0) }

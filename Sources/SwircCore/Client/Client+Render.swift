@@ -374,8 +374,17 @@ extension Client {
 
     func drawInput(into grid: inout Grid, row: Int, width: Int) -> (row: Int, column: Int)? {
         if let paste = pendingPaste {
-            let question = "Send \(paste.lines.count) pasted lines to \(label(for: paste.target))? Enter sends, Esc cancels, E edits the first line"
-            let column = grid.write(question, row: row, column: 0, style: Theme.errorMarker)
+            let count = paste.lines.count
+            let messages = paste.messageCount > count ? " (\(paste.messageCount) messages)" : ""
+            let question = "Paste \(count) lines\(messages) to \(label(for: paste.target))?"
+            // The keys, as many as fit: the first two matter most.
+            var text = question
+            for hint in [" Ctrl-K sends,", " Ctrl-C cancels,", " Ctrl-P shows them,", " Ctrl-E edits"] {
+                guard CharWidth.of(text + hint) < width else { break }
+                text += hint
+            }
+            if text.hasSuffix(",") { text.removeLast() }
+            let column = grid.write(text, row: row, column: 0, style: Theme.errorMarker)
             return (row, min(column, width - 1))
         }
         var prompt = "[status] "

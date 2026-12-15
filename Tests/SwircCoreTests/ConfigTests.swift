@@ -34,6 +34,16 @@ import Testing
         #expect(throws: ConfigError.self) { try Config.parse("[notify]\ndesktop_per_minute = \"many\"") }
     }
 
+    @Test func pasteSettings() throws {
+        #expect(Config().ui.pasteConfirmLines == 1)
+        #expect(Config().ui.pasteDetectMilliseconds == 20)
+        let config = try Config.parse("[ui]\npaste_confirm_lines = 5\npaste_detect_ms = 0")
+        #expect(config.ui.pasteConfirmLines == 5)
+        #expect(config.ui.pasteDetectMilliseconds == 0)
+        #expect(throws: ConfigError.self) { try Config.parse("[ui]\npaste_detect_ms = 5000") }
+        #expect(throws: ConfigError.self) { try Config.parse("[ui]\npaste_confirm_lines = 0") }
+    }
+
     @Test func serverIdentityOverridesGlobalDefaults() throws {
         let config = try Config.parse("""
         [identity]

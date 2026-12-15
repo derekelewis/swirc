@@ -489,17 +489,158 @@ extension Client {
 
         client.handleInput(.paste("one\ntwo\nthree\n"))
         #expect(client.pendingPaste?.lines == ["one", "two", "three"])
-        #expect(client.screen().last?.contains("Send 3 pasted lines") == true)
+        #expect(client.screen().last?.contains("Paste 3 lines to #a? Ctrl-K sends, Ctrl-C cancels") == true)
+        // Enter and typing do nothing while the question is up.
+        client.handleInput(.key(KeyPress(.enter)))
+        client.handleInput(.key(KeyPress(.character("y"))))
+        #expect(client.pendingPaste != nil)
         client.handleInput(.key(KeyPress(.escape)))
         #expect(client.pendingPaste == nil)
         #expect(!client.lines(a).contains { $0.text == "one" })
 
         client.handleInput(.paste("one\ntwo"))
-        client.handleInput(.key(KeyPress(.enter)))
+        client.handleInput(.key(.ctrl("k")))
+        #expect(client.pendingPaste == nil)
         #expect(client.lines(a).filter(\.own).map(\.text) == ["one", "two"])
+        #expect(await received(server, "PRIVMSG #a two"))
 
-        client.handleInput(.paste("single line"))
+        // One line goes into the input line, even with a line break after it.
+        client.handleInput(.paste("single line\n"))
         #expect(client.editor.text == "single line")
+        #expect(client.pendingPaste == nil)
+    }
+
+    @Test func pasteGoesInAtTheCursorAndCancelKeepsWhatWasTyped() async throws {
+        let server = try await TestIRCServer.start()
+        defer { await server.stop() }
+        let (client, _) = makeClient(port: server.port, channels: ["#a"])
+        defer { await client.shutdown() }
+        client.start()
+        #expect(await eventually { client.servers["test"]?.channel("#a")?.joined == true })
+        client.focus(client.windows(containing: a)[0])
+
+        for ch in "abcd" { client.handleInput(.key(KeyPress(.character(ch)))) }
+        client.handleInput(.key(KeyPress(.left)))
+        client.handleInput(.key(KeyPress(.left)))
+        client.handleInput(.paste("1\n2"))
+        #expect(client.pendingPaste?.lines == ["ab1", "2cd"])
+        client.handleInput(.key(.ctrl("c")))
+        #expect(client.pendingPaste == nil)
+        #expect(client.editor.text == "abcd")
+        #expect(client.editor.cursor == 2)
+
+        client.handleInput(.paste("1\n\n2\n"))
+        #expect(client.pendingPaste?.lines == ["ab1", "2", "cd"])
+        client.handleInput(.key(.ctrl("k")))
+        #expect(client.editor.text.isEmpty)
+        #expect(client.lines(a).filter(\.own).map(\.text) == ["ab1", "2", "cd"])
+
+        // Ctrl-E puts the lines in the input line as one, to edit.
+        client.handleInput(.paste("one\ntwo\n"))
+        client.handleInput(.key(.ctrl("e")))
+        #expect(client.pendingPaste == nil)
+        #expect(client.editor.text == "one two")
+    }
+
+    @Test func pastePreviewIsShownButNotLogged() async throws {
+        let server = try await TestIRCServer.start()
+        defer { await server.stop() }
+        let (client, _) = makeClient(port: server.port, channels: ["#a"])
+        defer { await client.shutdown() }
+        client.start()
+        #expect(await eventually { client.servers["test"]?.channel("#a")?.joined == true })
+        let window = client.windows(containing: a)[0]
+        client.focus(window)
+
+        client.handleInput(.paste("hunter2\nmore"))
+        client.handleInput(.key(.ctrl("p")))
+        #expect(client.pendingPaste != nil)
+        #expect(window.lines.elements.map(\.text).suffix(3) == ["Paste to #a, 2 lines:", "> hunter2", "> more"])
+        #expect(!client.lines(a).contains { $0.text.contains("hunter2") })
+        #expect(client.screen().contains { $0.contains("> hunter2") })
+        client.handleInput(.key(.ctrl("c")))
+        #expect(!client.lines(a).contains { $0.text.contains("hunter2") })
+    }
+
+    @Test func pastesWithoutBracketedPasteAreToldApartByTiming() async throws {
+        let server = try await TestIRCServer.start()
+        defer { await server.stop() }
+        let (client, _) = makeClient(port: server.port, channels: ["#a"])
+        defer { await client.shutdown() }
+        client.start()
+        #expect(await eventually { client.servers["test"]?.channel("#a")?.joined == true })
+        client.focus(client.windows(containing: a)[0])
+        var decoder = KeyDecoder()
+        func burst(_ text: String) { client.handleInput(burst: decoder.feed(Array(text.utf8))) }
+
+        // A line typed quickly enough to arrive with its Enter is still sent at once.
+        burst("hello\r")
+        #expect(client.lines(a).filter(\.own).map(\.text) == ["hello"])
+
+        burst("one\rtwo\rthr")
+        #expect(client.pendingPaste?.lines == ["one", "two", "thr"])
+        // The rest arrives while the question is up; its line breaks must not send anything.
+        burst("ee\rfour\r")
+        #expect(client.pendingPaste?.lines == ["one", "two", "three", "four"])
+        burst("\r")
+        #expect(client.pendingPaste != nil)
+        burst("\u{0B}") // Ctrl-K
+        #expect(client.pendingPaste == nil)
+        #expect(client.lines(a).filter(\.own).map(\.text) == ["hello", "one", "two", "three", "four"])
+
+        // A long run of text is a paste too, so its line break does not send it.
+        let long = String(repeating: "word ", count: 50)
+        burst(long + "\r")
+        #expect(client.editor.text == long)
+        #expect(client.lines(a).filter(\.own).count == 5)
+        client.editor.clear()
+
+        // With detection off, the keys act as typed.
+        client.config.ui.pasteDetectMilliseconds = 0
+        burst("five\rsix\r")
+        #expect(client.pendingPaste == nil)
+        #expect(client.lines(a).filter(\.own).map(\.text).suffix(2) == ["five", "six"])
+    }
+
+    @Test func longPastedLinesCountAsTheMessagesTheyBecome() async throws {
+        let server = try await TestIRCServer.start()
+        defer { await server.stop() }
+        let (client, _) = makeClient(port: server.port, channels: ["#a"]) { $0.ui.pasteConfirmLines = 3 }
+        defer { await client.shutdown() }
+        client.start()
+        #expect(await eventually { client.servers["test"]?.channel("#a")?.joined == true })
+        client.focus(client.windows(containing: a)[0])
+
+        client.handleInput(.paste("one\ntwo\nthree"))
+        #expect(client.pendingPaste == nil)
+        #expect(client.lines(a).filter(\.own).count == 3)
+
+        let long = String(repeating: "word ", count: 250).trimmingCharacters(in: .whitespaces)
+        client.handleInput(.paste("short\n" + long))
+        let paste = try #require(client.pendingPaste)
+        #expect(paste.lines.count == 2)
+        #expect(paste.messageCount >= 4)
+        #expect(client.screen().last?.contains("Paste 2 lines (\(paste.messageCount) messages) to #a?") == true)
+        client.handleInput(.key(.ctrl("c")))
+    }
+
+    @Test func pasteThatCannotBeSentSaysSoOnce() async throws {
+        let server = try await TestIRCServer.start()
+        defer { await server.stop() }
+        let (client, _) = makeClient(port: server.port, channels: ["#a"])
+        defer { await client.shutdown() }
+        client.start()
+        #expect(await eventually { client.servers["test"]?.channel("#a")?.joined == true })
+        client.focus(client.windows(containing: a)[0])
+
+        for ch in "typed" { client.handleInput(.key(KeyPress(.character(ch)))) }
+        client.handleInput(.paste("one\ntwo\n"))
+        client.servers["test"]?.channel("#a")?.joined = false
+        client.handleInput(.key(.ctrl("k")))
+        #expect(client.pendingPaste == nil)
+        #expect(client.lines(a).filter { $0.kind == .error }.map(\.text) == ["You are not on #a: paste of 2 lines not sent"])
+        #expect(client.lines(a).filter(\.own).isEmpty)
+        #expect(client.editor.text == "typed")
     }
 
     @Test func writesLogFiles() async throws {

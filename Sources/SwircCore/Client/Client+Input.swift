@@ -13,7 +13,72 @@ struct CompletionState {
     var textAfter: String
 }
 
+/// A paste of several lines waiting for the user to send or cancel it.
+struct PendingPaste {
+    let target: BufferID
+    /// Text typed after the cursor when the paste came; it ends the last pasted line.
+    private let tail: String
+    /// The lines so far, cleaned, without empty lines. The first starts with the text that was
+    /// typed before the cursor.
+    private var body: [String] = []
+    /// The last line has had no line break yet, so more pasted text continues it.
+    private var open = false
+    /// How many messages the lines make once long ones are split.
+    var messageCount = 0
+
+    /// A paste going to `target`, inserted at `cursor` in the typed `input`.
+    init(target: BufferID, input: [Character] = [], cursor: Int = 0) {
+        self.target = target
+        let cursor = min(max(0, cursor), input.count)
+        tail = String(input[cursor...])
+        let head = String(input[..<cursor])
+        if !head.isEmpty {
+            body = [head]
+            open = true
+        }
+    }
+
+    /// The lines to send.
+    var lines: [String] {
+        guard !tail.isEmpty else { return body }
+        if open, let last = body.last { return body.dropLast() + [last + tail] }
+        return body + [tail]
+    }
+
+    /// Adds pasted text; it continues the last line if that has not ended yet.
+    mutating func append(_ text: String) {
+        let parts = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map { Client.cleanPastedLine(String($0)) }
+        for (index, part) in parts.enumerated() {
+            if index == 0, open, !body.isEmpty {
+                body[body.count - 1] += part
+            } else if !part.isEmpty {
+                body.append(part)
+            }
+        }
+        if parts.count > 1 {
+            open = !(parts.last?.isEmpty ?? true)
+        } else if parts.first?.isEmpty == false {
+            open = true
+        }
+    }
+}
+
 extension Client {
+    /// Handles the events decoded from one burst of terminal input (see `InputReader`). In a
+    /// terminal without bracketed paste, a burst of text that nobody could type that fast is
+    /// taken as a paste, as is any more text while a paste waits for an answer.
+    public func handleInput(burst events: [InputEvent]) {
+        if config.ui.pasteDetectMilliseconds > 0, let text = PasteDetector.text(of: events),
+           pendingPaste != nil || PasteDetector.isPaste(text) {
+            handlePaste(text)
+            environment.requestRender()
+            return
+        }
+        for event in events { handleInput(event) }
+    }
+
     /// Handles one decoded terminal input event.
     public func handleInput(_ event: InputEvent) {
         switch event {
@@ -235,51 +300,108 @@ extension Client {
 
     // MARK: Paste
 
+    /// Takes a paste: one line goes into the input line at the cursor; several lines are sent to
+    /// the current channel or query, after asking first when they make more messages than
+    /// `ui.paste_confirm_lines`. Text that is already typed joins the paste where the cursor is.
     func handlePaste(_ raw: String) {
-        let normalized = raw.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
-        var lines = normalized.split(separator: "\n", omittingEmptySubsequences: false).map { Self.cleanPastedLine(String($0)) }
-        while lines.last?.isEmpty == true { lines.removeLast() }
-        guard !lines.isEmpty else { return }
-        if lines.count == 1 {
-            completion = nil
-            editor.insert(lines[0])
+        completion = nil
+        if pendingPaste != nil {
+            // The rest of a paste that came in pieces, or another paste, while the question is up.
+            pendingPaste?.append(raw)
+            countPendingPasteMessages()
             return
         }
-        // Several lines: what is already typed goes first.
-        if !editor.isEmpty {
-            lines[0] = editor.text + lines[0]
-            editor.clear()
+        // The paste on its own, without what is typed, decides between one line and several.
+        var pasted = PendingPaste(target: .status)
+        pasted.append(raw)
+        guard pasted.lines.count > 1 else {
+            if let line = pasted.lines.first { editor.insert(line) }
+            return
         }
-        lines = lines.filter { !$0.isEmpty }
         guard let target = currentTarget, target.acceptsMessages else {
-            error(outputBuffer, "Pasted \(lines.count) lines, but this window has no channel or query to send them to.")
+            error(outputBuffer, "Pasted \(pasted.lines.count) lines, but this window has no channel or query to send them to.")
             return
         }
-        if lines.count > max(1, config.ui.pasteConfirmLines) {
-            pendingPaste = (lines, target)
-        } else {
-            for line in lines { say(line, to: target) }
+        var paste = PendingPaste(target: target, input: editor.characters, cursor: editor.cursor)
+        paste.append(raw)
+        pendingPaste = paste
+        countPendingPasteMessages()
+        if pendingPaste!.messageCount <= max(1, config.ui.pasteConfirmLines) {
+            sendPendingPaste()
         }
     }
 
+    /// Counts the messages the waiting paste will be sent as, with long lines split as `say` does.
+    func countPendingPasteMessages() {
+        guard var paste = pendingPaste else { return }
+        let lines = paste.lines
+        if let server = paste.target.server.flatMap({ servers[$0] }), let name = buffers[paste.target]?.name {
+            let budget = server.messageBudget(target: name)
+            paste.messageCount = lines.reduce(0) { $0 + MessageSplitter.split($1, maxBytes: budget).count }
+        } else {
+            paste.messageCount = lines.count
+        }
+        pendingPaste = paste
+    }
+
+    /// Keys while a paste waits for an answer. They follow irssi: Ctrl-K sends, Ctrl-C cancels,
+    /// Ctrl-P shows the lines and Ctrl-E puts them in the input line. Enter and typing do
+    /// nothing, so a line break that arrives late from the paste itself cannot send it.
     func handlePasteConfirmation(_ press: KeyPress) {
-        guard let paste = pendingPaste else { return }
+        guard pendingPaste != nil else { return }
         switch (press.key, press.modifiers) {
-        case (.enter, []):
-            pendingPaste = nil
-            for line in paste.lines { say(line, to: paste.target) }
+        case (.character("k"), .control):
+            sendPendingPaste()
         case (.escape, []), (.character("c"), .control), (.character("g"), .control):
+            let count = pendingPaste!.lines.count
             pendingPaste = nil
-            info(outputBuffer, "Paste of \(paste.lines.count) lines cancelled.")
-        case (.character("e"), []):
-            // Edit: put the first line in the input and drop the rest.
+            info(outputBuffer, "Paste of \(count) lines cancelled.")
+        case (.character("p"), .control):
+            previewPendingPaste()
+        case (.character("e"), .control):
+            // One line, to edit and send as a single message, or to clear.
+            let text = pendingPaste!.lines.joined(separator: " ")
             pendingPaste = nil
-            editor.setText(paste.lines[0])
+            editor.setText(text)
+        case (.pageUp, _), (.pageDown, _), (.home, .control), (.end, .control):
+            // Scrolling, to read a preview.
+            _ = handleGlobalKey(press)
         default:
             break
         }
         environment.requestRender()
     }
+
+    /// Sends the waiting paste, which ends the question. The text typed before the paste was
+    /// part of it, so the input line is cleared, unless nothing can be sent.
+    func sendPendingPaste() {
+        guard let paste = pendingPaste else { return }
+        pendingPaste = nil
+        if let problem = sendProblem(paste.target) {
+            error(outputBuffer, "\(problem): paste of \(paste.lines.count) lines not sent")
+            return
+        }
+        editor.clear()
+        for line in paste.lines { say(line, to: paste.target) }
+    }
+
+    /// Shows the waiting paste in the current window only, without logging it: an accidental
+    /// paste can hold something private.
+    func previewPendingPaste() {
+        guard let paste = pendingPaste else { return }
+        let lines = paste.lines
+        let window = focusedWindow
+        let shown = lines.prefix(Self.pastePreviewLines)
+        printWindowOnly("Paste to \(label(for: paste.target)), \(lines.count) lines:", in: window)
+        for line in shown { printWindowOnly("> " + line, in: window) }
+        if lines.count > shown.count {
+            printWindowOnly("… and \(lines.count - shown.count) more lines", in: window)
+        }
+        scrollToBottom(window)
+    }
+
+    /// The most lines Ctrl-P shows of a paste.
+    static let pastePreviewLines = 200
 
     /// Tabs become spaces; other control characters except formatting codes are dropped.
     nonisolated static func cleanPastedLine(_ line: String) -> String {
