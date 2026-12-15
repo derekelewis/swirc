@@ -347,6 +347,11 @@ extension Client {
             return aliases.keys.filter { $0.hasPrefix(prefix) }.sorted().map { dash + $0 }
         }
 
+        // Options after /lastlog.
+        if firstWord == "/lastlog", word.hasPrefix("-") {
+            return LastlogRequest.optionNames.filter { $0.hasPrefix(word.lowercased()) }
+        }
+
         // Server names after server commands.
         if ["/connect", "/server", "/disconnect", "/reconnect"].contains(firstWord) {
             return serverOrder.filter { $0.lowercased().hasPrefix(word.lowercased()) }

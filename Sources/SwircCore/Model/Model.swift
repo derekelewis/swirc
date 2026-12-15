@@ -29,6 +29,14 @@ struct Ring<Element> {
         count = 0
     }
 
+    /// Removes the elements that match, keeping the order of the rest.
+    mutating func removeAll(where shouldRemove: (Element) -> Bool) {
+        let kept = elements.filter { !shouldRemove($0) }
+        guard kept.count != count else { return }
+        removeAll()
+        for element in kept { append(element) }
+    }
+
     /// Changes the capacity, keeping the newest elements that fit.
     mutating func resize(to newCapacity: Int) {
         let newCapacity = max(1, newCapacity)
@@ -126,6 +134,14 @@ final class Line {
     let source: BufferID
     /// Label for merged windows (`#swift` or `libera/#swift`).
     let label: String
+    /// Printed by /lastlog. Such lines live only in the window that showed them: they are not
+    /// in any buffer or log, later searches skip them, and `/lastlog -clear` removes them.
+    let isLastlog: Bool
+    /// Marks what a /lastlog search found in this line.
+    let matcher: TextMatcher?
+    /// Whether to show the source label, fixed when /lastlog copied the line from another
+    /// window. Nil means the window decides.
+    let labelOverride: Bool?
 
     // Layout cache, keyed by width and whether the label is shown.
     var cachedWidth = -1
@@ -133,7 +149,8 @@ final class Line {
     var cachedRows: [[StyledChar]] = []
 
     init(seq: Int, time: Date, timestamp: String, kind: LineKind, nick: String?, prefix: String, text: String,
-         highlight: Bool, own: Bool, source: BufferID, label: String) {
+         highlight: Bool, own: Bool, source: BufferID, label: String, isLastlog: Bool = false,
+         matcher: TextMatcher? = nil, labelOverride: Bool? = nil) {
         self.seq = seq
         self.time = time
         self.timestamp = timestamp
@@ -145,6 +162,16 @@ final class Line {
         self.own = own
         self.source = source
         self.label = label
+        self.isLastlog = isLastlog
+        self.matcher = matcher
+        self.labelOverride = labelOverride
+    }
+
+    /// A copy for /lastlog output that keeps the original's time and look.
+    func lastlogCopy(matcher: TextMatcher?, labelOverride: Bool?) -> Line {
+        Line(seq: seq, time: time, timestamp: timestamp, kind: kind, nick: nick, prefix: prefix, text: text,
+             highlight: highlight, own: own, source: source, label: label, isLastlog: true, matcher: matcher,
+             labelOverride: labelOverride)
     }
 }
 
