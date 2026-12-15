@@ -30,7 +30,7 @@ extension Client {
 
     /// Switches to `new` and applies it to what is running. Returns what changed, for the user.
     ///
-    /// - Aliases, `[ui]`, `[notify]`, `[logging]` and `quit_message` apply at once.
+    /// - Aliases, `[ui]`, `[notify]`, `[logging]`, `[ctcp]` and `quit_message` apply at once.
     /// - New servers are added (and connect if `autoconnect` is set). A changed server keeps
     ///   its connection; the new settings are used when it reconnects. Channels added to a
     ///   server's `channels` are joined now if it is connected.
@@ -70,6 +70,10 @@ extension Client {
             changes.append(newNotify.isEmpty ? "The notify list is empty" : "Notify list: \(newNotify.joined(separator: ", "))")
         } else if new.notify != old.notify {
             changes.append("Notify settings updated")
+        }
+
+        if new.ctcp != old.ctcp {
+            changes.append(new.ctcp.version ? "CTCP VERSION is answered" : "CTCP VERSION is not answered")
         }
 
         if new.quitMessage != old.quitMessage {

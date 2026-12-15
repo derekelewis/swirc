@@ -58,10 +58,14 @@ import Testing
         nicks = ["carol"]
         [aliases]
         hi = "/echo hello $0"
+        [ctcp]
+        version = true
         """)
         client.type("/reload")
-        let report = texts(client).suffix(6)
+        let report = texts(client).suffix(7)
         #expect(report.contains { $0.hasPrefix("Reloaded \(file.path):") })
+        #expect(report.contains("  CTCP VERSION is answered"))
+        #expect(client.config.ctcp.version)
         #expect(report.contains("  Aliases updated (/alias lists them)"))
         #expect(report.contains("  Display settings updated"))
         #expect(report.contains("  Notify list: carol"))

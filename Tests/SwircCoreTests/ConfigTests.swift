@@ -11,6 +11,14 @@ import Testing
         #expect(config.notify.nicks == ["friend1", "friend2"])
         #expect(config.ui.newQueriesPerMinute == 5)
         #expect(config.notify.desktopPerMinute == 5)
+        #expect(config.ctcp.version == false)
+    }
+
+    @Test func ctcpVersionSetting() throws {
+        #expect(Config().ctcp.version == false)
+        #expect(try Config.parse("[ctcp]\nversion = true").ctcp.version)
+        #expect(throws: ConfigError.self) { try Config.parse("[ctcp]\nversion = \"yes\"") }
+        #expect(throws: ConfigError.self) { try Config.parse("[ctcp]\ntime = false") }
     }
 
     @Test func floodLimits() throws {
