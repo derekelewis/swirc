@@ -14,7 +14,7 @@ import Testing
         }
 
         func write(_ text: String) {
-            FileManager.default.createFile(atPath: path, contents: Data(text.utf8), attributes: [.posixPermissions: 0o600])
+            _ = FileManager.default.createFile(atPath: path, contents: Data(text.utf8), attributes: [.posixPermissions: 0o600])
         }
 
         deinit { try? FileManager.default.removeItem(atPath: directory) }

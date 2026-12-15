@@ -132,7 +132,7 @@ public final class Terminal {
     }
 }
 
-@inline(__always)
+@inline(always)
 private func Glibc_or_Darwin_write(_ fd: Int32, _ buffer: UnsafeMutableRawPointer, _ count: Int) -> Int {
     write(fd, buffer, count)
 }

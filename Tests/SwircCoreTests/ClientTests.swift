@@ -522,7 +522,11 @@ extension Client {
             config.logging.directory = dir
         }
         client.start()
-        #expect(await eventually { client.servers["test"]?.channel("#a")?.joined == true })
+        // Wait for the names list too: JOIN comes first, and the line below is logged as <@me>
+        // only once NAMES has made us an op.
+        #expect(await eventually {
+            client.servers["test"]?.channel("#a")?.members.values.contains { $0.nick == "me" && $0.prefixes == "@" } == true
+        })
         client.focus(client.windows(containing: a)[0])
         client.type("logged \u{02}bold\u{02} words")
         await client.shutdown()

@@ -63,19 +63,18 @@ public final class AppRunner {
             }
         }
 
-        let code: Int32
-        if let pendingExit {
-            code = pendingExit
-        } else {
-            code = await withCheckedContinuation { quitContinuation = $0 }
+        // Every way out of run() says goodbye to the servers and leaves the terminal usable.
+        defer {
+            clockTask.cancel()
+            inputTask.cancel()
+            renderNow()
+            await client.shutdown(message: client.quitMessage)
+            for source in signalSources { source.cancel() }
+            terminal.restore()
         }
-        clockTask.cancel()
-        inputTask.cancel()
-        renderNow()
-        await client.shutdown(message: client.quitMessage)
-        for source in signalSources { source.cancel() }
-        terminal.restore()
-        return code
+
+        if let pendingExit { return pendingExit }
+        return await withCheckedContinuation { quitContinuation = $0 }
     }
 
     private func finish(_ code: Int32) {

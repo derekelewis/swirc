@@ -59,10 +59,7 @@ public struct IRCLineDecoder: ByteToMessageDecoder, Sendable {
 
     /// UTF-8 when valid, otherwise ISO-8859-1.
     public static func decodeText(_ bytes: ArraySlice<UInt8>) -> String {
-        // String(validating:as:) needs macOS 15. String(decoding:as:) repairs bad input
-        // with U+FFFD, so the line was valid UTF-8 only if its bytes survive the round trip.
-        let text = String(decoding: bytes, as: UTF8.self)
-        if text.utf8.elementsEqual(bytes) { return text }
+        if let text = String(validating: bytes, as: UTF8.self) { return text }
         var scalars = String.UnicodeScalarView()
         for byte in bytes { scalars.append(Unicode.Scalar(byte)) }
         return String(scalars)

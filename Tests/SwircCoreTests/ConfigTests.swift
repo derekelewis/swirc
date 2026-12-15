@@ -127,7 +127,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: dir) }
         let file = dir.appendingPathComponent("config.toml").path
         let text = "[[servers]]\nname = \"a\"\nhost = \"h\"\npassword = \"pw\"\n"
-        FileManager.default.createFile(atPath: file, contents: Data(text.utf8), attributes: [.posixPermissions: 0o644])
+        _ = FileManager.default.createFile(atPath: file, contents: Data(text.utf8), attributes: [.posixPermissions: 0o644])
         #expect(try Config.load(path: file).warnings.count == 1)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file)
         #expect(try Config.load(path: file).warnings.isEmpty)
