@@ -309,6 +309,102 @@ extension Client {
         await server.stop()
     }
 
+    @Test func joinHereAddsANewChannelToTheMergedWindow() async throws {
+        let server = try await TestIRCServer.start()
+        let (client, _) = makeClient(port: server.port, channels: ["#a"]) { config in
+            config.windows = [WindowConfig(name: "chat", buffers: ["channel:test/#a"])]
+        }
+        client.start()
+        #expect(await eventually { client.servers["test"]?.channel("#a")?.joined == true })
+        let chat = client.windows[1]
+        client.focus(chat)
+
+        // A plain /join from the merged window gets its own window, as before.
+        client.type("/join #b")
+        #expect(await eventually { client.servers["test"]?.channel("#b")?.joined == true })
+        let windowB = try #require(client.windows(containing: b).first)
+        #expect(windowB !== chat)
+        #expect(client.focusedWindow === windowB)
+
+        // /join -here puts the new channel in the window it was typed in, and typing goes to it.
+        client.focus(chat)
+        client.type("/join -here #c")
+        let c = BufferID.channel(server: "test", name: "#c")
+        #expect(await eventually { client.servers["test"]?.channel("#c")?.joined == true })
+        #expect(client.windows(containing: c).map(\.id) == [chat.id])
+        #expect(chat.activeTarget == c)
+        #expect(client.focusedWindow === chat)
+        #expect(client.windows.count == 3)
+        #expect(chat.lines.elements.contains { $0.text.contains("You have joined") && $0.source == c })
+
+        // It was added like /window add, so /window remove takes it out to a window of its own.
+        client.type("/window remove channel:test/#c")
+        #expect(client.windows(containing: c).count == 1)
+        #expect(client.windows(containing: c).first !== chat)
+
+        await client.shutdown()
+        await server.stop()
+    }
+
+    @Test func joinHereMovesAJoinedChannelIntoTheWindow() async throws {
+        let server = try await TestIRCServer.start()
+        let (client, _) = makeClient(port: server.port)
+        client.start()
+        #expect(await eventually { client.servers["test"]?.channel("#b")?.joined == true })
+        #expect(client.windows.count == 3)
+        let bob = await Peer.connect(nick: "bob", server: server)
+        bob.send("JOIN #b")
+        #expect(await eventually { client.servers["test"]?.channel("#b")?.members["bob"] != nil })
+        bob.send("PRIVMSG #b :earlier in b")
+        #expect(await eventually { client.lines(b).contains { $0.text == "earlier in b" } })
+
+        let windowA = try #require(client.windows(containing: a).first)
+        client.focus(windowA)
+        client.type("/join -here #b")
+
+        // No round trip needed: #b's window closes and its scrollback joins #a's window.
+        #expect(client.windows.count == 2)
+        #expect(client.windows(containing: b).map(\.id) == [windowA.id])
+        #expect(windowA.activeTarget == b)
+        #expect(windowA.lines.elements.contains { $0.text == "earlier in b" })
+        #expect(client.servers["test"]?.channel("#b")?.joined == true)
+
+        // A channel left but still in its own window (as after a kick) moves when the JOIN arrives.
+        client.type("/window remove channel:test/#b")
+        let ownB = try #require(client.windows(containing: b).first)
+        #expect(ownB !== windowA)
+        let state = try #require(client.servers["test"])
+        state.channel("#b")?.joined = false
+        client.focus(windowA)
+        client.type("/join -here #b")
+        #expect(client.windows(containing: b).map(\.id) == [ownB.id])
+        client.handleJoin(IRCMessage(parsing: ":me!me@localhost JOIN #b")!, server: state, time: nil)
+        #expect(client.windows(containing: b).map(\.id) == [windowA.id])
+        #expect(!client.windows.contains { $0 === ownB })
+        #expect(windowA.activeTarget == b)
+
+        await client.shutdown()
+        await server.stop()
+    }
+
+    @Test func joinHereIsRefusedInTheStatusWindow() async throws {
+        let server = try await TestIRCServer.start()
+        let (client, _) = makeClient(port: server.port)
+        client.start()
+        #expect(await eventually { client.servers["test"]?.channel("#b")?.joined == true })
+
+        client.focus(client.statusWindow)
+        client.type("/join -here #c")
+        #expect(client.lines(.status).contains { $0.kind == .error && $0.text.contains("/join -here") })
+        #expect(await sync(client, server))
+        #expect(await !server.state.receivedLines.contains { $0.contains("#c") })
+        client.editor.setText("/join -h")
+        #expect(client.completionCandidates(for: "-h", atStart: false) == ["-here"])
+
+        await client.shutdown()
+        await server.stop()
+    }
+
     @Test func notifiesWhenAWatchedNickComesOnline() async throws {
         let server = try await TestIRCServer.start()
         let (client, capture) = makeClient(port: server.port, channels: []) { config in

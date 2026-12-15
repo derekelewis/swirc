@@ -61,6 +61,8 @@ public final class Client {
     public internal(set) var quitMessage: String?
     /// Channels the user asked to join; their windows get focus when the JOIN arrives.
     var pendingJoinFocus: (server: String, channels: Set<String>)?
+    /// Channels joined with /join -here, by the window that should show them.
+    var pendingJoinHere: [BufferID: Int] = [:]
 
     public init(config: Config, environment: ClientEnvironment = ClientEnvironment()) {
         self.config = config

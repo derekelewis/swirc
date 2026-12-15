@@ -154,6 +154,11 @@ A buffer shown by a configured window gets no window of its own. In a merged win
 is labelled with where it came from, the status bar shows which channel or query your typing
 goes to, and `Ctrl-X` moves to the next one.
 
+A channel you `/join` goes to whichever window's patterns match it, wherever you typed the
+command; if none match, it gets its own window. `/join -here #channel` puts it in the window you
+are in instead, as if you had also run `/window add channel:<server>/#channel` there. A channel
+you are already in moves into the window, and its own window closes.
+
 Closing a merged window (`/window close` or `/close`) closes the view, not the conversations:
 its channels stay joined, and each channel or query that no other window shows gets its own
 window back with its scrollback (or goes to the status window when `auto_windows` is off). A
@@ -194,7 +199,7 @@ first line in the input for editing.
 
 - `/connect <name>` connects to a configured server; `/connect irc.example.net 6697` connects
   to any server (`-notls` for plain text). `/disconnect`, `/reconnect`, `/servers`.
-- `/join`, `/part`, `/cycle`, `/topic`, `/names`, `/invite`, `/kick`, `/ban`, `/unban`,
+- `/join [-here]`, `/part`, `/cycle`, `/topic`, `/names`, `/invite`, `/kick`, `/ban`, `/unban`,
   `/kickban`, `/op`, `/deop`, `/voice`, `/devoice`, `/mode`.
 - `/msg`, `/query`, `/me`, `/notice`, `/ctcp`, `/say`.
 - `/nick`, `/away`, `/back`, `/whois`, `/whowas`, `/who`.
