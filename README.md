@@ -201,6 +201,8 @@ first line in the input for editing.
   `/window show 3` splits the screen to show window 3 below the current one.
 - `/close` (`/wc`) closes the window, leaving the channel; `/clear`; `/quote` sends a raw line;
   `/quit [message]`.
+- `/lastlog [options] <text> [count]` shows the lines in the window that contain some text (see
+  Searching scrollback).
 - `/alias [name [command]]`, `/unalias <name>` list, define and remove aliases (below).
 - `/reload` reads the config file again (see Reloading the config).
 
@@ -243,6 +245,39 @@ Changes made with `/alias` and `/unalias` go to `state.json` and win over the co
 swirc never rewrites. TOML
 treats `\` in double quotes as an escape, so write an alias that needs `\;` in single quotes:
 `say2 = '/say one\;two'`.
+
+### Searching scrollback
+
+`/lastlog <text>` finds the lines in the current window that contain the text, ignoring case, and
+shows them at the bottom of the window between a `Lastlog:` line and `End of lastlog`, with the
+matches marked. Lines are searched as they are shown without the timestamp, so a nick finds what
+that person said as well as lines that mention them. The results are not logged.
+
+```
+/lastlog hunter2                    every line with "hunter2"
+/lastlog error 20                   only the last 20 of them
+/lastlog "route 66"                 quote text that ends in a number
+/lastlog -word -case Swift          "Swift" as a whole word, matching case
+/lastlog -regexp ^<.?alice>         lines alice said (the nick and any @ or + before it)
+/lastlog -2 deploy                  two lines before and after each match, runs split by --
+/lastlog -window 3 alice            search window 3 and show the results here
+/lastlog -clear                     remove earlier results from this window
+```
+
+| Option | Effect |
+| --- | --- |
+| `-case` | match case |
+| `-word` | match whole words only |
+| `-regexp` | the text is a regular expression |
+| `-before N`, `-after N`, `-N` | also show N lines before, after, or around each match (`-before` alone is 1) |
+| `-window <n or name>` | search another window; the results still show in this one |
+| `-count` | only say how many lines match |
+| `-clear` | remove earlier `/lastlog` results from this window first |
+| `-force` | show more than 1000 lines (otherwise give a count) |
+| `--` | end of options, for text that starts with `-` |
+
+When the text has more than one word and the last is a number, the number is the count. The search
+covers what the window can scroll back to (`scrollback_lines`), not the log files.
 
 ## Logs
 

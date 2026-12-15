@@ -41,6 +41,7 @@ extension Client {
         CommandHelp(names: ["window", "win", "w"], usage: "/window new|close|add|remove|name|list|goto|move|show|hide|only|next|prev|nicklist|target", summary: "Manage windows (see /help window)"),
         CommandHelp(names: ["close", "wc"], usage: "/close", summary: "Close the window (parts a channel, closes a query)"),
         CommandHelp(names: ["clear"], usage: "/clear", summary: "Clear the window's scrollback"),
+        CommandHelp(names: ["lastlog"], usage: "/lastlog [options] <text> [count]", summary: "Show the lines in this window that contain text (see /help lastlog)"),
         CommandHelp(names: ["notify"], usage: "/notify [add|del] [nick...]", summary: "Show or change the global notify list"),
         CommandHelp(names: ["ignore", "unignore"], usage: "/ignore [mask]", summary: "Ignore messages from a nick or nick!user@host mask"),
         CommandHelp(names: ["quote", "raw"], usage: "/quote <line>", summary: "Send a raw protocol line"),
@@ -323,6 +324,8 @@ extension Client {
         case "clear":
             focusedWindow.lines.removeAll()
             focusedWindow.scrollOffset = 0
+        case "lastlog":
+            commandLastlog(args)
         case "notify":
             commandNotify(words)
         case "ignore":
@@ -402,6 +405,24 @@ extension Client {
                     "  (/reconnect <server>), so no connection is dropped. Servers taken out of the file stay",
                     "  until you /disconnect them. New [[windows]] are created; existing windows are left alone.",
                     "If the file has an error, nothing changes. /alias, /notify and /ignore changes are kept.",
+                ] { info(out, line) }
+            }
+            if topic == "lastlog" {
+                for line in [
+                    "/lastlog <text>          show the lines in this window that contain text, ignoring case",
+                    "/lastlog <text> <count>  only the last count of them (quote text that ends in a number: \"route 66\")",
+                    "  -case                  match case",
+                    "  -word                  match whole words only",
+                    "  -regexp                the text is a regular expression: /lastlog -regexp ^<.?alice>",
+                    "  -before N, -after N    also show N lines before or after each match (N defaults to 1)",
+                    "  -N                     show N lines before and after each match",
+                    "  -window <n|name>       search another window; the results still show here",
+                    "  -count                 only say how many lines match",
+                    "  -clear                 remove earlier /lastlog output from this window (and then search, given text)",
+                    "  -force                 show more than \(Self.lastlogMaximumLines) lines",
+                    "  --                     end of options, for text that starts with -",
+                    "Lines are searched as they are shown, without the timestamp, so a nick also finds",
+                    "  what that person said. Results are not logged; /lastlog -clear or /clear removes them.",
                 ] { info(out, line) }
             }
             if topic == "alias" || topic == "unalias" {

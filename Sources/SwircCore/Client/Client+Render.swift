@@ -159,18 +159,12 @@ extension Client {
 
     func drawScrollback(_ window: Window, into grid: inout Grid, top: Int, height: Int, width: Int) {
         let lines = window.lines
-        let showServerLabels = servers.count > 1
         var collected: [[StyledChar]] = [] // newest first
         let wanted = window.scrollOffset + height
         var index = lines.count - 1
         while index >= 0, collected.count < wanted {
             let line = lines[index]
-            let labeled: Bool
-            if window.isStatus {
-                labeled = line.source.acceptsMessages || (line.source != .status && showServerLabels)
-            } else {
-                labeled = window.isMerged
-            }
+            let labeled = isLabeled(line, in: window)
             let rows = LineLayout.rows(for: line, width: width, labeled: labeled, casemapping: casemapping(for: line.source))
             collected.append(contentsOf: rows.reversed())
             index -= 1
@@ -192,6 +186,15 @@ extension Client {
             }
             row -= 1
         }
+    }
+
+    /// Whether `line` shows where it came from when drawn in `window`.
+    func isLabeled(_ line: Line, in window: Window) -> Bool {
+        if let fixed = line.labelOverride { return fixed }
+        if window.isStatus {
+            return line.source.acceptsMessages || (line.source != .status && servers.count > 1)
+        }
+        return window.isMerged
     }
 
     /// The nick list beside a channel, scrolled by `window.nicklistOffset`. When names are

@@ -48,6 +48,8 @@ enum Theme {
     static let awayNick = Style(foreground: .ansi(8))
     static let opPrefix = Style(foreground: .ansi(10), attributes: [.bold])
     static let voicePrefix = Style(foreground: .ansi(11))
+    /// Text found by /lastlog.
+    static let searchMatch = Style(foreground: .ansi(0), background: .ansi(11))
 
     /// Readable 256-color hues for nicks.
     static let nickColors: [UInt8] = [
@@ -116,9 +118,9 @@ enum Theme {
 
 /// Builds and wraps scrollback rows.
 enum LineLayout {
-    static func header(for line: Line, labeled: Bool, casemapping: Casemapping) -> [StyledChar] {
+    static func header(for line: Line, labeled: Bool, casemapping: Casemapping, timestamp: Bool = true) -> [StyledChar] {
         var out: [StyledChar] = []
-        if !line.timestamp.isEmpty {
+        if timestamp, !line.timestamp.isEmpty {
             out.append(line.timestamp, Theme.timestamp)
             out.append(" ", .plain)
         }
@@ -158,15 +160,55 @@ enum LineLayout {
 
     static func rows(for line: Line, width: Int, labeled: Bool, casemapping: Casemapping) -> [[StyledChar]] {
         if line.cachedWidth == width, line.cachedLabeled == labeled { return line.cachedRows }
-        let prefix = header(for: line, labeled: labeled, casemapping: casemapping)
+        var prefix = header(for: line, labeled: labeled, casemapping: casemapping)
         var base = Style.plain
         if line.kind == .error { base = Style(foreground: .ansi(9)) }
-        let body = Theme.styled(line.text, base: base)
+        var body = Theme.styled(line.text, base: base)
+        if let matcher = line.matcher {
+            let skip = line.timestamp.isEmpty ? 0 : line.timestamp.count + 1
+            markMatches(matcher, prefix: &prefix, body: &body, skip: min(skip, prefix.count))
+        }
         let rows = wrap(prefix: prefix, body: body, width: width)
         line.cachedWidth = width
         line.cachedLabeled = labeled
         line.cachedRows = rows
         return rows
+    }
+
+    /// The text /lastlog searches: the line as shown, without its timestamp.
+    static func searchText(for line: Line, labeled: Bool, casemapping: Casemapping) -> String {
+        let prefix = header(for: line, labeled: labeled, casemapping: casemapping, timestamp: false)
+        return String(prefix.map(\.character)) + IRCFormatting.strip(line.text)
+    }
+
+    /// Colors what `matcher` finds in the shown line, leaving the first `skip` cells (the
+    /// timestamp) alone. Matches are looked for in the text as drawn, so they line up with it.
+    static func markMatches(_ matcher: TextMatcher, prefix: inout [StyledChar], body: inout [StyledChar], skip: Int) {
+        let cells = Array(prefix[skip...]) + body
+        let text = String(cells.map(\.character))
+        // Characters that merge when joined (a combining mark after a color code) would shift
+        // the offsets; leave such a line unmarked rather than mark the wrong cells.
+        guard text.count == cells.count else { return }
+        let headerCount = prefix.count - skip
+        for range in matcher.ranges(in: text) {
+            let lower = text.distance(from: text.startIndex, to: range.lowerBound)
+            let upper = lower + text.distance(from: range.lowerBound, to: range.upperBound)
+            for offset in lower..<upper {
+                if offset < headerCount {
+                    prefix[skip + offset].style = matchStyle(prefix[skip + offset].style)
+                } else {
+                    body[offset - headerCount].style = matchStyle(body[offset - headerCount].style)
+                }
+            }
+        }
+    }
+
+    static func matchStyle(_ style: Style) -> Style {
+        var marked = style
+        marked.foreground = Theme.searchMatch.foreground
+        marked.background = Theme.searchMatch.background
+        marked.attributes.remove(.reverse)
+        return marked
     }
 
     /// Word-wraps `prefix + body` to `width`, indenting continuation rows under the body.
