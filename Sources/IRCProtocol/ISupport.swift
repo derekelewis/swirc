@@ -72,9 +72,10 @@ public struct ISupport: Sendable, Equatable {
     /// Maximum MONITOR targets; nil when MONITOR is unsupported, 0 when unlimited.
     public var monitorLimit: Int? {
         guard let value = tokens["MONITOR"] else { return nil }
-        return Int(value) ?? 0
+        return max(0, Int(value) ?? 0)
     }
-    public var nickLength: Int? { tokens["NICKLEN"].flatMap { Int($0) } }
+    /// Maximum nick length; nil when not advertised or not a positive number.
+    public var nickLength: Int? { tokens["NICKLEN"].flatMap { Int($0) }.flatMap { $0 > 0 ? $0 : nil } }
     public var supportsWHOX: Bool { tokens["WHOX"] != nil }
 
     /// Applies the middle parameters of one 005 line (`KEY=value`, `KEY`, `-KEY`).

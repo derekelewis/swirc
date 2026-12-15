@@ -44,6 +44,27 @@ import Testing
         #expect(ring.last == 5)
         ring.removeAll()
         #expect(ring.isEmpty)
+        ring.append(9)
+        #expect(ring.elements == [9])
+
+        // Partly filled, after a wrap, after removals and after resizing.
+        var big = Ring<Int>(capacity: 1_000_000)
+        for i in 1...4 { big.append(i) }
+        #expect(big.elements == [1, 2, 3, 4] && big[0] == 1 && big.last == 4)
+        var small = Ring<Int>(capacity: 4)
+        for i in 1...10 { small.append(i) }
+        #expect(small.elements == [7, 8, 9, 10])
+        small.removeAll { $0 % 2 == 0 }
+        #expect(small.elements == [7, 9])
+        small.append(11)
+        #expect(small.elements == [7, 9, 11])
+        small.resize(to: 2)
+        #expect(small.elements == [9, 11] && small.capacity == 2)
+        small.append(12)
+        #expect(small.elements == [11, 12])
+        small.resize(to: 5)
+        small.append(13)
+        #expect(small.elements == [11, 12, 13])
     }
 
     @Test func channelListSortsAndFilters() {
@@ -100,6 +121,46 @@ import Testing
         #expect(writer.path(for: .channelList(server: "libera"), name: "list", date: day) == nil)
         let sneaky = try #require(writer.path(for: .query(server: "libera", nick: "../../etc"), name: "../../etc", date: day))
         #expect(!sneaky.contains("/../"))
+        let controls = try #require(writer.path(for: .query(server: "libera", nick: "a\u{1B}b\u{9B}c"), name: "a\u{1B}b\u{9B}c", date: day))
+        #expect(controls.hasPrefix("/logs/libera/a_b_c/"))
+    }
+
+    @Test @MainActor func logWriterKeepsFewFilesOpen() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("swirc-lru-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let writer = LogWriter(directory: dir, stripFormatting: true, maxOpenFiles: 3)
+        let day = Date()
+        func write(_ n: Int, _ text: String) {
+            let id = BufferID.query(server: "s", nick: "n\(n)")
+            let line = Line(seq: n, time: day, timestamp: "", kind: .message, nick: "n\(n)", prefix: "", text: text,
+                            highlight: false, own: false, source: id, label: "")
+            writer.write(line, buffer: id, name: "n\(n)")
+        }
+        for n in 0..<10 {
+            write(n, "first")
+            #expect(writer.openFileCount <= 3)
+        }
+        write(0, "second") // reopened after it was closed
+        #expect(writer.openFileCount <= 3)
+        #expect(writer.nextError() == nil)
+        writer.closeAll()
+        for n in 0..<10 {
+            let path = try #require(writer.path(for: .query(server: "s", nick: "n\(n)"), name: "n\(n)", date: day))
+            let lines = try String(contentsOfFile: path, encoding: .utf8).split(separator: "\n")
+            let expected = n == 0 ? ["<n0> first", "<n0> second"] : ["<n\(n)> first"]
+            #expect(lines.map { String($0.drop { $0 != "<" }) } == expected)
+        }
+    }
+
+    @Test func logLinesCannotCarryTerminalEscapes() {
+        let hostile = "hi\u{1B}]52;c;aGk=\u{07}\u{9B}2J\tx\u{7F}"
+        let safe = LogWriter.terminalSafe(hostile, keepFormatting: false)
+        #expect(safe == "hi\u{241B}]52;c;aGk=\u{2407}\u{FFFD}2J x\u{2421}")
+        #expect(!safe.unicodeScalars.contains { $0.value < 0x20 || (0x7F..<0xA0).contains($0.value) })
+        // mIRC formatting codes stay only when the log keeps formatting; SO is never one of them.
+        #expect(LogWriter.terminalSafe("\u{02}bold\u{0F}\u{0E}", keepFormatting: true) == "\u{02}bold\u{0F}\u{240E}")
+        #expect(LogWriter.terminalSafe("\u{02}bold\u{0F}", keepFormatting: false) == "\u{2402}bold\u{240F}")
+        #expect(LogWriter.terminalSafe("plain text ünïcode", keepFormatting: false) == "plain text ünïcode")
     }
 
     @Test func pastedControlCharactersAreCleaned() {

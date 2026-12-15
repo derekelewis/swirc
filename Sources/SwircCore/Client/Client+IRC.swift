@@ -267,7 +267,9 @@ extension Client {
             if isNotice {
                 addLine(replyBuffer(for: server), kind: .info,
                         text: "CTCP \(ctcp.command) reply from \u{02}\(source.nick)\u{02}: \(ctcp.argument ?? "")", time: time)
-            } else if !own {
+            } else if !own || server.isMe(target) {
+                // Our own request seen again (a bouncer or echo-message) is not answered, but
+                // one we sent to ourselves is.
                 answerCTCP(ctcp, from: source, server: server, time: time)
             }
             return
@@ -283,6 +285,7 @@ extension Client {
         let destination: BufferID
         let bufferName: String
         var isPrivate = false
+        var held = false
         if toChannel {
             destination = channelID(server, target)
             bufferName = server.channel(target)?.name ?? target
@@ -296,6 +299,11 @@ extension Client {
         } else if isNotice && buffers[queryID(server, source.nick)] == nil {
             destination = .server(server.name)
             bufferName = server.name
+        } else if buffers[queryID(server, source.nick)] == nil, !allowNewQuery(from: source.nick, server: server, time: time) {
+            // A flood of new nicks: shown in the server window, without a window or a notification.
+            destination = .server(server.name)
+            bufferName = server.name
+            held = true
         } else {
             destination = queryID(server, source.nick)
             bufferName = source.nick
@@ -312,7 +320,7 @@ extension Client {
             }
         }
 
-        let highlight = !own && isHighlight(body, server: server)
+        let highlight = !own && !held && isHighlight(body, server: server)
         let activity: Activity? = (isPrivate && !own) ? .highlight : nil
         addLine(destination, kind: kind, nick: source.nick, prefix: prefix, text: body, time: time,
                 highlight: highlight, own: own, activity: activity, bufferName: bufferName)
@@ -327,6 +335,27 @@ extension Client {
                       title: toChannel ? "\(source.nick) in \(where_)" : "\(source.nick) (\(server.name))",
                       body: IRCFormatting.strip(body))
         }
+    }
+
+    /// Whether a private message from `nick`, who has no query here, may open one. After
+    /// `ui.new_queries_per_minute` new nicks in a minute, messages from more new nicks are held
+    /// in the server window until a minute passes without any; nicks on the notify list always
+    /// get a query. Announces the start of each hold once.
+    func allowNewQuery(from nick: String, server: ServerState, time: Date?) -> Bool {
+        let limit = config.ui.newQueriesPerMinute
+        guard limit > 0 else { return true }
+        if notifyNicks.contains(where: { server.fold($0) == server.fold(nick) }) { return true }
+        if Self.withinRate(&server.newQueryAttempts, limit: limit, now: environment.now()) {
+            server.holdingNewQueries = false
+            return true
+        }
+        if !server.holdingNewQueries {
+            server.holdingNewQueries = true
+            addLine(.server(server.name), kind: .notify,
+                    text: "Private message flood: more than \(limit) new nicks wrote to you within a minute. Messages from new nicks show here instead of opening windows until a minute passes without any. /query <nick> opens one.",
+                    time: time)
+        }
+        return false
     }
 
     func answerCTCP(_ ctcp: CTCPMessage, from source: IRCSource, server: ServerState, time: Date?) {
@@ -603,8 +632,8 @@ extension Client {
         case Numeric.whoisIdle:
             let idle = Int(p(2)) ?? 0
             var text = "  idle     : \(Self.formatDuration(idle))"
-            if let signon = Double(p(3)) {
-                text += ", signed on \(Self.formatTime(Date(timeIntervalSince1970: signon), format: "%Y-%m-%d %H:%M"))"
+            if let signon = Self.unixTime(p(3)) {
+                text += ", signed on \(Self.formatTime(signon, format: "%Y-%m-%d %H:%M"))"
             }
             info(reply, text, time: time)
         case Numeric.whoisChannels:
@@ -634,8 +663,8 @@ extension Client {
                 info(channelID(server, p(1)), "mode/\(channel.name) [\(params.dropFirst(2).joined(separator: " "))]", time: time)
             }
         case Numeric.creationTime:
-            if let seconds = Double(p(2)) {
-                let when = Self.formatTime(Date(timeIntervalSince1970: seconds), format: "%Y-%m-%d %H:%M")
+            if let created = Self.unixTime(p(2)) {
+                let when = Self.formatTime(created, format: "%Y-%m-%d %H:%M")
                 info(server.channel(p(1)) != nil ? channelID(server, p(1)) : reply, "Channel \(p(1)) created \(when)", time: time)
             }
         case Numeric.noTopic:
@@ -652,9 +681,9 @@ extension Client {
                 let setter = IRCSource(parsing: p(2)).nick
                 channel.topicSetBy = setter
                 var text = "Topic set by \(setter)"
-                if let seconds = Double(p(3)) {
-                    channel.topicTime = Date(timeIntervalSince1970: seconds)
-                    text += " [\(Self.formatTime(Date(timeIntervalSince1970: seconds), format: "%Y-%m-%d %H:%M"))]"
+                if let setAt = Self.unixTime(p(3)) {
+                    channel.topicTime = setAt
+                    text += " [\(Self.formatTime(setAt, format: "%Y-%m-%d %H:%M"))]"
                 }
                 addLine(channelID(server, p(1)), kind: .topic, text: text, time: time)
             }
@@ -666,8 +695,8 @@ extension Client {
             finishNames(channelName: p(1), server: server, time: time)
         case Numeric.banList, Numeric.inviteList, Numeric.exceptList:
             var text = "\(p(1)): \(p(2))"
-            if params.count > 4, let seconds = Double(p(4)) {
-                text += " set by \(IRCSource(parsing: p(3)).nick) [\(Self.formatTime(Date(timeIntervalSince1970: seconds), format: "%Y-%m-%d %H:%M"))]"
+            if params.count > 4, let setAt = Self.unixTime(p(4)) {
+                text += " set by \(IRCSource(parsing: p(3)).nick) [\(Self.formatTime(setAt, format: "%Y-%m-%d %H:%M"))]"
             }
             info(server.channel(p(1)) != nil ? channelID(server, p(1)) : reply, text, time: time)
         case Numeric.endOfBanList, Numeric.endOfInviteList, Numeric.endOfExceptList:
@@ -716,6 +745,13 @@ extension Client {
                 info(serverBuffer, text, time: time)
             }
         }
+    }
+
+    /// A Unix time from a server reply (`317`, `329`, `333`, ban lists), or nil unless it is a
+    /// whole number of seconds from 1970 to the end of year 9999.
+    nonisolated static func unixTime(_ text: String) -> Date? {
+        guard let seconds = Int(text), (0...253_402_300_799).contains(seconds) else { return nil }
+        return Date(timeIntervalSince1970: TimeInterval(seconds))
     }
 
     /// Strips the `[+nt]` mode prefix some servers put before LIST topics.

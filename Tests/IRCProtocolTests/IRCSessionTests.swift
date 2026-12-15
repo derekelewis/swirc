@@ -162,4 +162,18 @@ import Testing
         _ = session.receive(line(":srv CAP n DEL :away-notify"))
         #expect(!session.enabledCapabilities.contains("away-notify"))
     }
+
+    @Test func nonPositiveNicklenIsIgnored() {
+        var session = IRCSession(configuration: SessionConfiguration(nick: "derek", user: "d", realname: "D"))
+        _ = session.start()
+        _ = session.receive(line(":srv 005 * NICKLEN=-1 :are supported by this server"))
+        #expect(session.isupport.nickLength == nil)
+        // Used to crash: prefix(-1) while picking the next nick.
+        #expect(sends(session.receive(line(":srv 433 * derek :Nickname is already in use"))) == ["NICK derek_"])
+        _ = session.receive(line(":srv 005 * NICKLEN=0 MONITOR=-5 :are supported by this server"))
+        #expect(session.isupport.nickLength == nil)
+        #expect(session.isupport.monitorLimit == 0)
+        _ = session.receive(line(":srv 005 * NICKLEN=5 :are supported by this server"))
+        #expect(sends(session.receive(line(":srv 433 * derek_ :Nickname is already in use"))) == ["NICK derek"])
+    }
 }

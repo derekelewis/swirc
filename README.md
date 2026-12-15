@@ -70,11 +70,13 @@ scrollback_lines = 5000
 auto_windows = true         # a window per channel and query, unless a [[windows]] entry claims it
 completion_suffix = ": "    # added after a nick completed at the start of the line
 paste_confirm_lines = 1     # pastes with more lines than this ask before sending
+new_queries_per_minute = 5  # past this, private messages from new nicks wait in the server window (0: no limit)
 
 [notify]
 nicks = ["alice", "bob"]    # alert when they come online on any server
 highlight_words = ["swirc"]
 desktop = "osc777"          # osc777, osc9, bell or none
+desktop_per_minute = 5      # at most this many notifications a minute (0: no limit)
 highlights_to_status = true
 
 [logging]
@@ -295,6 +297,20 @@ covers what the window can scroll back to (`scrollback_lines`), not the log file
 Logs go to `<logging.directory>/<server>/<channel or nick>/<YYYY-MM-DD>.log`. Server messages
 go to `<server>/@server/` and the status window to `@status/`. Folders are created readable
 only by you.
+
+Control characters in messages are written as visible symbols (an escape is written as `␛`),
+so reading a log with `cat`, `tail` or `grep` can't run escape sequences someone sent you.
+mIRC formatting codes are kept when `strip_formatting = false`.
+
+## Floods
+
+A burst of private messages from many new nicks can't bury you in windows: after
+`new_queries_per_minute` new conversations on a server in a minute, messages from more new
+nicks appear in that server's window instead, with a notice, until a minute passes without
+any. People you already have a query with, and nicks on your notify list, are not held.
+`/query <nick>` opens a conversation by hand. Desktop notifications stop after
+`desktop_per_minute` in a minute; window activity still shows everything. swirc keeps at most 32
+log files open and reopens one when it needs it again.
 
 ## Layout of the code
 

@@ -76,6 +76,9 @@ public struct UIConfig: Sendable, Equatable {
     public var completionSuffix = ": "
     /// Ask before sending a paste with more lines than this.
     public var pasteConfirmLines = 1
+    /// New query windows a server's private messages may open per minute (0: no limit). Past
+    /// that, messages from more new nicks show in the server window until a quiet minute.
+    public var newQueriesPerMinute = 5
     public init() {}
 }
 
@@ -90,6 +93,8 @@ public struct NotifyConfig: Sendable, Equatable {
     public var desktop: DesktopNotificationStyle = .osc777
     /// Copy highlights into the status window.
     public var highlightsToStatus = true
+    /// Desktop notifications (or bells) per minute at most (0: no limit).
+    public var desktopPerMinute = 5
     public init() {}
 }
 
@@ -222,6 +227,7 @@ public struct Config: Sendable, Equatable {
             config.ui.autoWindows = try ui.bool("auto_windows") ?? config.ui.autoWindows
             config.ui.completionSuffix = try ui.string("completion_suffix") ?? config.ui.completionSuffix
             config.ui.pasteConfirmLines = try ui.int("paste_confirm_lines", range: 1...10_000) ?? config.ui.pasteConfirmLines
+            config.ui.newQueriesPerMinute = try ui.int("new_queries_per_minute", range: 0...10_000) ?? config.ui.newQueriesPerMinute
             try ui.finish()
         }
         if let notify = try root.table("notify") {
@@ -234,6 +240,7 @@ public struct Config: Sendable, Equatable {
                 config.notify.desktop = parsed
             }
             config.notify.highlightsToStatus = try notify.bool("highlights_to_status") ?? true
+            config.notify.desktopPerMinute = try notify.int("desktop_per_minute", range: 0...10_000) ?? config.notify.desktopPerMinute
             try notify.finish()
         }
         if let logging = try root.table("logging") {
@@ -398,11 +405,13 @@ public struct Config: Sendable, Equatable {
     nicklist_width = 16
     scrollback_lines = 5000
     auto_windows = true         # a window per channel and query unless a [[windows]] entry claims it
+    new_queries_per_minute = 5  # more private messages from new nicks wait in the server window
 
     [notify]
     nicks = ["friend1", "friend2"]   # alert when they come online on any server
     highlight_words = ["swirc"]
     desktop = "osc777"               # osc777, osc9, bell or none
+    desktop_per_minute = 5           # at most this many notifications a minute (0: no limit)
 
     [logging]
     enabled = true
