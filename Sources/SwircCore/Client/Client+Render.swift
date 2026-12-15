@@ -349,8 +349,10 @@ extension Client {
             }
         }
         if let server, let lag = server.lag, lag > .seconds(2) {
-            let seconds = Double(lag.components.seconds) + Double(lag.components.attoseconds) / 1e18
-            item("Lag: " + String(format: "%.1fs", seconds))
+            // Tenths of a second, rounded, in integer math (String(format:) counts as unsafe on macOS).
+            let parts = lag.components
+            let tenths = parts.seconds * 10 + (parts.attoseconds + 50_000_000_000_000_000) / 100_000_000_000_000_000
+            item("Lag: \(tenths / 10).\(tenths % 10)s")
         }
         if window.scrollOffset > 0 {
             item(window.unseenWhileScrolled > 0 ? "more: \(window.unseenWhileScrolled)" : "scrolled")

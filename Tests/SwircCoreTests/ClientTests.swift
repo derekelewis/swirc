@@ -654,6 +654,22 @@ extension Client {
         #expect(!log.unicodeScalars.contains { ($0.value < 0x20 && $0 != "\n") || (0x7F..<0xA0).contains($0.value) })
     }
 
+    @Test func statusBarShowsLagToATenthOfASecond() throws {
+        let (client, _) = makeClient(port: 1, channels: [])
+        client.start(autoconnect: false)
+        let server = try #require(client.servers["test"])
+        server.status = .connected
+        server.nick = "me"
+        client.handle(try #require(IRCMessage(parsing: ":me!me@h JOIN #a")), server: server)
+        client.focus(try #require(client.windows(containing: a).first))
+        server.lag = .milliseconds(3260)
+        #expect(client.screen().contains { $0.contains("Lag: 3.3s") })
+        server.lag = .milliseconds(12_049)
+        #expect(client.screen().contains { $0.contains("Lag: 12.0s") })
+        server.lag = .milliseconds(1500) // 2 seconds or less is not shown
+        #expect(!client.screen().contains { $0.contains("Lag:") })
+    }
+
     @Test func nicklistScrollsWithShiftPageKeysAndTheWheel() async throws {
         let server = try await TestIRCServer.start()
         defer { await server.stop() }
@@ -663,7 +679,7 @@ extension Client {
         #expect(await eventually { client.servers["test"]?.channel("#b")?.joined == true })
         let channel = try #require(client.servers["test"]?.channel("#a"))
         for i in 0..<40 {
-            let nick = String(format: "user%02d", i)
+            let nick = "user" + (i < 10 ? "0" : "") + String(i)
             channel.members[nick] = Member(nick: nick, prefixes: "")
         }
         channel.invalidateSort()
