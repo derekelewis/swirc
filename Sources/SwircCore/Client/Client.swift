@@ -63,6 +63,8 @@ public final class Client {
     var pendingJoinFocus: (server: String, channels: Set<String>)?
     /// Channels joined with /join -here, by the window that should show them.
     var pendingJoinHere: [BufferID: Int] = [:]
+    /// When the latest desktop notifications went out, for `notify.desktop_per_minute`.
+    var recentNotifications: [Date] = []
 
     public init(config: Config, environment: ClientEnvironment = ClientEnvironment()) {
         self.config = config

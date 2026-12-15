@@ -7,6 +7,12 @@ import IRCProtocol
 final class LogWriter {
     let directory: String
     let stripFormatting: Bool
+    /// The most log files open at once. Every channel and query has its own file, and a flood
+    /// of private messages from new nicks (or one nick renaming itself) would otherwise use up
+    /// the process's file descriptors (256 by default on macOS), after which swirc could not
+    /// even open a network connection. Past this, the least recently used file is closed; it is
+    /// opened again if more lines come for it.
+    let maxOpenFiles: Int
     private var handles: [String: (handle: FileHandle, lastUsed: Date)] = [:]
     private var lastSweep = Date()
     /// Files whose failure has been reported; cleared when a write to the file works again.
@@ -14,10 +20,13 @@ final class LogWriter {
     /// Failures not yet shown to the user, oldest first.
     private var unreportedErrors: [String] = []
 
-    init(directory: String, stripFormatting: Bool) {
+    init(directory: String, stripFormatting: Bool, maxOpenFiles: Int = 32) {
         self.directory = directory
         self.stripFormatting = stripFormatting
+        self.maxOpenFiles = max(1, maxOpenFiles)
     }
+
+    var openFileCount: Int { handles.count }
 
     /// The file a line for `buffer` on `date` goes to; nil for buffers that are not logged.
     func path(for buffer: BufferID, name: String, date: Date) -> String? {
@@ -122,6 +131,10 @@ final class LogWriter {
             entry.lastUsed = Date()
             handles[path] = entry
             return entry.handle
+        }
+        if handles.count >= maxOpenFiles, let oldest = handles.min(by: { $0.value.lastUsed < $1.value.lastUsed }) {
+            try? oldest.value.handle.close()
+            handles.removeValue(forKey: oldest.key)
         }
         let fm = FileManager.default
         let folder = (path as NSString).deletingLastPathComponent

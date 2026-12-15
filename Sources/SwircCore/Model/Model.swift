@@ -1,22 +1,23 @@
 import Foundation
 import IRCProtocol
 
-/// A fixed-capacity buffer that drops its oldest elements.
+/// A fixed-capacity buffer that drops its oldest elements. Storage grows as elements arrive,
+/// so a window with a large `scrollback_lines` and little history costs little memory.
 struct Ring<Element> {
-    private var storage: [Element?]
+    private var storage: [Element] = []
+    /// Index of the oldest element once the storage is full.
     private var start = 0
-    private(set) var count = 0
     private(set) var capacity: Int
 
     init(capacity: Int) {
         self.capacity = max(1, capacity)
-        storage = Array(repeating: nil, count: self.capacity)
     }
 
+    var count: Int { storage.count }
+
     mutating func append(_ element: Element) {
-        if count < capacity {
-            storage[(start + count) % capacity] = element
-            count += 1
+        if storage.count < capacity {
+            storage.append(element)
         } else {
             storage[start] = element
             start = (start + 1) % capacity
@@ -24,9 +25,8 @@ struct Ring<Element> {
     }
 
     mutating func removeAll() {
-        storage = Array(repeating: nil, count: capacity)
+        storage = []
         start = 0
-        count = 0
     }
 
     /// Removes the elements that match, keeping the order of the rest.
@@ -49,7 +49,7 @@ struct Ring<Element> {
 
     /// Element `index` counted from the oldest.
     subscript(index: Int) -> Element {
-        storage[(start + index) % capacity]!
+        storage[(start + index) % storage.count]
     }
 
     var last: Element? { count == 0 ? nil : self[count - 1] }

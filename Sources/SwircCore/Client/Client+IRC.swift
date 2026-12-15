@@ -285,6 +285,7 @@ extension Client {
         let destination: BufferID
         let bufferName: String
         var isPrivate = false
+        var held = false
         if toChannel {
             destination = channelID(server, target)
             bufferName = server.channel(target)?.name ?? target
@@ -298,6 +299,11 @@ extension Client {
         } else if isNotice && buffers[queryID(server, source.nick)] == nil {
             destination = .server(server.name)
             bufferName = server.name
+        } else if buffers[queryID(server, source.nick)] == nil, !allowNewQuery(from: source.nick, server: server, time: time) {
+            // A flood of new nicks: shown in the server window, without a window or a notification.
+            destination = .server(server.name)
+            bufferName = server.name
+            held = true
         } else {
             destination = queryID(server, source.nick)
             bufferName = source.nick
@@ -314,7 +320,7 @@ extension Client {
             }
         }
 
-        let highlight = !own && isHighlight(body, server: server)
+        let highlight = !own && !held && isHighlight(body, server: server)
         let activity: Activity? = (isPrivate && !own) ? .highlight : nil
         addLine(destination, kind: kind, nick: source.nick, prefix: prefix, text: body, time: time,
                 highlight: highlight, own: own, activity: activity, bufferName: bufferName)
@@ -329,6 +335,27 @@ extension Client {
                       title: toChannel ? "\(source.nick) in \(where_)" : "\(source.nick) (\(server.name))",
                       body: IRCFormatting.strip(body))
         }
+    }
+
+    /// Whether a private message from `nick`, who has no query here, may open one. After
+    /// `ui.new_queries_per_minute` new nicks in a minute, messages from more new nicks are held
+    /// in the server window until a minute passes without any; nicks on the notify list always
+    /// get a query. Announces the start of each hold once.
+    func allowNewQuery(from nick: String, server: ServerState, time: Date?) -> Bool {
+        let limit = config.ui.newQueriesPerMinute
+        guard limit > 0 else { return true }
+        if notifyNicks.contains(where: { server.fold($0) == server.fold(nick) }) { return true }
+        if Self.withinRate(&server.newQueryAttempts, limit: limit, now: environment.now()) {
+            server.holdingNewQueries = false
+            return true
+        }
+        if !server.holdingNewQueries {
+            server.holdingNewQueries = true
+            addLine(.server(server.name), kind: .notify,
+                    text: "Private message flood: more than \(limit) new nicks wrote to you within a minute. Messages from new nicks show here instead of opening windows until a minute passes without any. /query <nick> opens one.",
+                    time: time)
+        }
+        return false
     }
 
     func answerCTCP(_ ctcp: CTCPMessage, from source: IRCSource, server: ServerState, time: Date?) {

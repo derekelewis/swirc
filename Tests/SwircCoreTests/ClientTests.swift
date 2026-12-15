@@ -572,6 +572,65 @@ extension Client {
         await server.stop()
     }
 
+    @Test func privateMessageFloodsAreHeldAndNotificationsCapped() async throws {
+        final class Clock { var now = Date() }
+        let clock = Clock()
+        let server = try await TestIRCServer.start()
+        let (client, capture) = makeClient(port: server.port) { config in
+            config.notify.nicks = ["friend"]
+        }
+        client.environment.now = { clock.now }
+        client.start()
+        #expect(await eventually { client.servers["test"]?.channel("#b")?.joined == true })
+        let windowsBefore = client.windows.count
+        func query(_ nick: String) -> BufferID { .query(server: "test", nick: nick) }
+        func held() -> [Line] { client.lines(.server("test")).filter { $0.nick?.hasPrefix("spam") == true } }
+        func notifications() -> Int { capture.writes.filter { $0.hasPrefix("\u{1B}]777;notify;") }.count }
+
+        for i in 0..<50 { await server.state.broadcast(":spam\(i)!u@h PRIVMSG me :hi \(i)") }
+        await server.state.broadcast(":friend!f@h PRIVMSG me :still here")
+        #expect(await eventually { client.buffers[query("friend")] != nil })
+
+        // Five new conversations a minute; the other 45 wait in the server window, once announced.
+        #expect(held().count == 45)
+        #expect(client.windows.count == windowsBefore + 6) // spam0-4 and friend, who is on the notify list
+        #expect(client.buffers[query("spam4")] != nil && client.buffers[query("spam5")] == nil)
+        #expect(client.lines(.server("test")).filter { $0.text.hasPrefix("Private message flood") }.count == 1)
+        #expect(notifications() == 5)
+
+        // Someone who already has a window keeps it.
+        await server.state.broadcast(":spam0!u@h PRIVMSG me :again")
+        #expect(await eventually { client.lines(query("spam0")).contains { $0.text == "again" } })
+
+        // A held nick that keeps talking keeps the hold going; a quiet minute ends it.
+        clock.now += 30
+        await server.state.broadcast(":spam7!u@h PRIVMSG me :still spamming")
+        #expect(await eventually { held().contains { $0.text == "still spamming" } })
+        clock.now += 61
+        await server.state.broadcast(":newcomer!n@h PRIVMSG me :hello")
+        #expect(await eventually { client.lines(query("newcomer")).contains { $0.text == "hello" } })
+        #expect(notifications() == 6)
+        #expect(client.servers["test"]?.holdingNewQueries == false)
+
+        await client.shutdown()
+        await server.stop()
+    }
+
+    @Test func floodLimitsCanBeTurnedOff() async throws {
+        let server = try await TestIRCServer.start()
+        let (client, capture) = makeClient(port: server.port) { config in
+            config.ui.newQueriesPerMinute = 0
+            config.notify.desktopPerMinute = 0
+        }
+        client.start()
+        #expect(await eventually { client.servers["test"]?.channel("#b")?.joined == true })
+        for i in 0..<20 { await server.state.broadcast(":spam\(i)!u@h PRIVMSG me :hi") }
+        #expect(await eventually { client.buffers[.query(server: "test", nick: "spam19")] != nil })
+        #expect(capture.writes.filter { $0.hasPrefix("\u{1B}]777;notify;") }.count == 20)
+        await client.shutdown()
+        await server.stop()
+    }
+
     @Test func escapeSequencesFromOthersAreDefusedOnScreenAndInLogs() async throws {
         let server = try await TestIRCServer.start()
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("swirc-logs-\(UUID().uuidString)").path
