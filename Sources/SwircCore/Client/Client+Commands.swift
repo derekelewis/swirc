@@ -14,7 +14,7 @@ extension Client {
         CommandHelp(names: ["disconnect"], usage: "/disconnect [server] [message]", summary: "Quit a server and stop reconnecting"),
         CommandHelp(names: ["reconnect"], usage: "/reconnect [server]", summary: "Reconnect to a server"),
         CommandHelp(names: ["servers"], usage: "/servers", summary: "Show servers and their state"),
-        CommandHelp(names: ["join", "j"], usage: "/join #channel[,#other] [key]", summary: "Join channels"),
+        CommandHelp(names: ["join", "j"], usage: "/join [-here] #channel[,#other] [key]", summary: "Join channels; -here shows them in this window"),
         CommandHelp(names: ["part", "leave"], usage: "/part [#channel] [reason]", summary: "Leave a channel"),
         CommandHelp(names: ["cycle"], usage: "/cycle [#channel]", summary: "Leave and rejoin a channel"),
         CommandHelp(names: ["msg", "m"], usage: "/msg <nick|#channel> <text>", summary: "Send a message"),
@@ -173,12 +173,42 @@ extension Client {
                 info(out, "\u{02}\(name)\u{02} \(s.config.host):\(s.config.port) — \(state)")
             }
         case "join", "j":
-            guard let server = needServer(), let first = words.first else { error(out, "Usage: /join #channel [key]"); return }
-            let names = first.split(separator: ",").map { n -> String in
+            let here = words.first?.lowercased() == "-here"
+            let joinWords = here ? Array(words.dropFirst()) : words
+            guard let server = needServer(), let first = joinWords.first else { error(out, "Usage: /join [-here] #channel [key]"); return }
+            if here, focusedWindow.isStatus {
+                error(out, "The status window's contents are fixed; /join -here works in other windows (make one with /window new).")
+                return
+            }
+            var names = first.split(separator: ",").map { n -> String in
                 let s = String(n)
                 return server.isupport.isChannel(s) ? s : "#" + s
             }
-            let keys = words.count > 1 ? words[1].split(separator: ",").map(String.init) : []
+            var keys = joinWords.count > 1 ? joinWords[1].split(separator: ",").map(String.init) : []
+            if here {
+                // Channels already joined move into this window now; the rest when their JOIN arrives.
+                let window = focusedWindow
+                var claimed: BufferID?
+                for (i, n) in names.enumerated().reversed() {
+                    let id = channelID(server, n)
+                    if let channel = server.channel(n), channel.joined, buffers[id] != nil {
+                        showChannel(id, name: channel.name, server: server, in: window)
+                        claimed = id // the first one named, since this runs backwards
+                        names.remove(at: i)
+                        if i < keys.count { keys.remove(at: i) }
+                    } else {
+                        pendingJoinHere[id] = window.id
+                    }
+                }
+                if let claimed {
+                    window.activeTarget = claimed
+                    focus(window)
+                }
+                if names.isEmpty { return }
+            } else {
+                // A plain /join cancels an earlier -here that never got its JOIN.
+                for n in names { pendingJoinHere.removeValue(forKey: channelID(server, n)) }
+            }
             if names.count == 1, let channel = server.channel(names[0]), channel.joined,
                let window = windows(containing: channelID(server, names[0])).first {
                 window.activeTarget = channelID(server, names[0])
@@ -663,6 +693,16 @@ extension Client {
             error(out, "Usage: /window new|close|add|remove|name|list|goto|move|show|hide|only|next|prev|nicklist|target")
         }
         environment.requestRender()
+    }
+
+    /// Makes `window` show a channel from now on, as `/window add channel:server/#name` does,
+    /// closing the channel's own window if it had one.
+    func showChannel(_ id: BufferID, name: String, server: ServerState, in window: Window) {
+        guard !window.contains(id, displayName: buffers[id]?.name ?? name),
+              let pattern = BufferPattern(parsing: "channel:\(server.name)/\(name)") else { return }
+        window.patterns.append(pattern)
+        backfill(window)
+        closeAutoWindowsClaimed(by: window)
     }
 
     /// Closes automatic windows whose buffer is now shown by a configured window.

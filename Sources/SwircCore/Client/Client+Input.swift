@@ -352,6 +352,11 @@ extension Client {
             return LastlogRequest.optionNames.filter { $0.hasPrefix(word.lowercased()) }
         }
 
+        // Options after /join.
+        if firstWord == "/join" || firstWord == "/j", word.hasPrefix("-") {
+            return ["-here"].filter { $0.hasPrefix(word.lowercased()) }
+        }
+
         // Server names after server commands.
         if ["/connect", "/server", "/disconnect", "/reconnect"].contains(firstWord) {
             return serverOrder.filter { $0.lowercased().hasPrefix(word.lowercased()) }

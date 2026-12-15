@@ -373,10 +373,20 @@ extension Client {
             if let user = source.user { server.ownUser = user }
             if let host = source.host { server.ownHost = host }
             let existed = buffers[id] != nil
+            // /join -here: the window claims the channel before it would get a window of its own.
+            let here = pendingJoinHere.removeValue(forKey: id).flatMap { window(id: $0) }.flatMap { $0.isStatus ? nil : $0 }
+            if let here, !existed, !here.contains(id, displayName: name),
+               let pattern = BufferPattern(parsing: "channel:\(server.name)/\(name)") {
+                here.patterns.append(pattern)
+            }
             ensureBuffer(id, name: name)
             buffers[id]?.name = name
             addLine(id, kind: .join, text: "You have joined \u{02}\(name)\u{02}", time: time, activity: Activity.none)
-            if !existed, let pending = pendingJoinFocus, pending.server == server.name, pending.channels.contains(key) {
+            if let here {
+                if existed { showChannel(id, name: name, server: server, in: here) }
+                here.activeTarget = id
+                focus(here)
+            } else if !existed, let pending = pendingJoinFocus, pending.server == server.name, pending.channels.contains(key) {
                 if let window = windows(containing: id).first {
                     window.activeTarget = id
                     focus(window)
