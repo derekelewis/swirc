@@ -123,19 +123,23 @@ public final class Client {
     public func shutdown(message: String? = nil) async {
         guard !shuttingDown else { return }
         shuttingDown = true
-        for server in servers.values where server.connection != nil {
-            server.userRequestedDisconnect = true
-            server.connection?.disconnect(quitMessage: message ?? server.config.quitMessage ?? config.quitMessage)
+        // Shielded so a cancelled caller still gives servers time to see the QUIT and still
+        // closes the logs; without it the sleep below returns at once and the loop spins.
+        await withTaskCancellationShield {
+            for server in servers.values where server.connection != nil {
+                server.userRequestedDisconnect = true
+                server.connection?.disconnect(quitMessage: message ?? server.config.quitMessage ?? config.quitMessage)
+            }
+            let deadline = Date().addingTimeInterval(2.5)
+            while Date() < deadline, servers.values.contains(where: { $0.status != .disconnected && $0.connection != nil }) {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            for server in servers.values {
+                server.isonTask?.cancel()
+                server.connection?.shutdown()
+            }
+            logger?.closeAll()
         }
-        let deadline = Date().addingTimeInterval(2.5)
-        while Date() < deadline, servers.values.contains(where: { $0.status != .disconnected && $0.connection != nil }) {
-            try? await Task.sleep(for: .milliseconds(50))
-        }
-        for server in servers.values {
-            server.isonTask?.cancel()
-            server.connection?.shutdown()
-        }
-        logger?.closeAll()
     }
 
     // MARK: Windows

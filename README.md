@@ -25,7 +25,8 @@ DCC, scripting and inline media are intentionally left out.
 
 ## Building
 
-swirc needs Swift 6.0 or later.
+swirc needs Swift 6.4 or later: on macOS that is Xcode 27 or its command line tools, and the
+binary runs on macOS 27 or later. On Linux, use the Swift 6.4 toolchain from swift.org.
 
 ```sh
 swift build -c release
