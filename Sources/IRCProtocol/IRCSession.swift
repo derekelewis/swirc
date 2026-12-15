@@ -392,7 +392,7 @@ public struct IRCSession: Sendable {
                 candidate = String(configuration.nick.prefix(5)) + String(Int.random(in: 1000...9999))
             }
         }
-        if let limit = isupport.nickLength, candidate.count > limit {
+        if let limit = isupport.nickLength, limit > 0, candidate.count > limit {
             candidate = String(candidate.prefix(limit))
         }
         return candidate

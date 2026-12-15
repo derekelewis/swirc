@@ -9,6 +9,21 @@ import Testing
         #expect(config.servers[0].name == "libera")
         #expect(config.servers[0].sasl?.mechanism == .plain)
         #expect(config.notify.nicks == ["friend1", "friend2"])
+        #expect(config.ui.newQueriesPerMinute == 5)
+        #expect(config.notify.desktopPerMinute == 5)
+    }
+
+    @Test func floodLimits() throws {
+        let config = try Config.parse("""
+        [ui]
+        new_queries_per_minute = 0
+        [notify]
+        desktop_per_minute = 12
+        """)
+        #expect(config.ui.newQueriesPerMinute == 0)
+        #expect(config.notify.desktopPerMinute == 12)
+        #expect(throws: ConfigError.self) { try Config.parse("[ui]\nnew_queries_per_minute = -1") }
+        #expect(throws: ConfigError.self) { try Config.parse("[notify]\ndesktop_per_minute = \"many\"") }
     }
 
     @Test func serverIdentityOverridesGlobalDefaults() throws {

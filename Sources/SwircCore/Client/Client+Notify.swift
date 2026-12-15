@@ -148,6 +148,13 @@ extension Client {
     }
 
     func desktopNotify(title: String, body: String) {
+        guard config.notify.desktop != .none else { return }
+        // A flood of highlights or private messages must not become a flood of notifications.
+        let limit = config.notify.desktopPerMinute
+        if limit > 0 {
+            let now = environment.now()
+            guard Self.withinRate(&recentNotifications, limit: limit, now: now, record: false) else { return }
+        }
         let cleanTitle = Self.notificationText(title, limit: 80)
         let cleanBody = Self.notificationText(body, limit: 200)
         switch config.notify.desktop {
@@ -160,6 +167,19 @@ extension Client {
         case .none:
             break
         }
+    }
+
+    /// A sliding one-minute rate limit. `times` keeps the latest `limit` events. Returns whether
+    /// one more is allowed now. An allowed event is recorded; a refused one is recorded too when
+    /// `record` is true, so a steady stream stays limited until it pauses for a minute.
+    nonisolated static func withinRate(_ times: inout [Date], limit: Int, now: Date, record: Bool = true) -> Bool {
+        times.removeAll { now.timeIntervalSince($0) >= 60 || now < $0 }
+        let allowed = times.count < limit
+        if allowed || record {
+            times.append(now)
+            if times.count > limit { times.removeFirst(times.count - limit) }
+        }
+        return allowed
     }
 
     /// Strips formatting and control characters so text cannot break out of the OSC sequence.

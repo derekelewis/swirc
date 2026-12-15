@@ -44,6 +44,11 @@ final class ServerState {
     var isonTask: Task<Void, Never>?
     var registeredAt: Date?
     var ctcpReplies: [Date] = []
+    /// When the latest private messages from nicks without a query arrived (at most
+    /// `new_queries_per_minute` of them), for the new-query flood limit.
+    var newQueryAttempts: [Date] = []
+    /// True while messages from new nicks are held in the server window.
+    var holdingNewQueries = false
     var userRequestedDisconnect = false
 
     init(config: ServerConfig, nick: String) {
