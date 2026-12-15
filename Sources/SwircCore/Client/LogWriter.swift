@@ -39,7 +39,7 @@ final class LogWriter {
     /// A safe single path component: no separators, no leading dot, no control characters.
     static func component(_ name: String) -> String {
         var cleaned = String(name.lowercased().unicodeScalars.map { scalar -> Character in
-            if scalar == "/" || scalar == "\\" || scalar.value < 0x20 || scalar.value == 0x7F { return "_" }
+            if scalar == "/" || scalar == "\\" || scalar.value < 0x20 || (0x7F..<0xA0).contains(scalar.value) { return "_" }
             return Character(scalar)
         })
         if cleaned.hasPrefix(".") { cleaned = "_" + cleaned.dropFirst() }
@@ -51,12 +51,45 @@ final class LogWriter {
         let time = Client.formatTime(line.time, format: "%H:%M:%S")
         let text = stripFormatting ? IRCFormatting.strip(line.text) : line.text
         let nick = (line.prefix) + (line.nick ?? "")
+        let formatted: String
         switch line.kind {
-        case .message: return "\(time) <\(nick)> \(text)"
-        case .action: return "\(time) * \(line.nick ?? "") \(text)"
-        case .notice: return "\(time) -\(line.nick ?? "")- \(text)"
-        default: return "\(time) -!- \(text)"
+        case .message: formatted = "\(time) <\(nick)> \(text)"
+        case .action: formatted = "\(time) * \(line.nick ?? "") \(text)"
+        case .notice: formatted = "\(time) -\(line.nick ?? "")- \(text)"
+        default: formatted = "\(time) -!- \(text)"
         }
+        return Self.terminalSafe(formatted, keepFormatting: !stripFormatting)
+    }
+
+    /// mIRC formatting codes, which terminals ignore.
+    nonisolated static let formattingCodes: Set<UInt32> = [0x02, 0x03, 0x04, 0x0F, 0x11, 0x16, 0x1D, 0x1E, 0x1F]
+
+    /// Makes a log line safe to print in a terminal. Anyone on IRC can put escape sequences in a
+    /// message, and `cat`, `tail` or `grep` on a log would hand them to the terminal, which could
+    /// retitle the window, fake screen content or write the clipboard. Control characters become
+    /// visible symbols instead (ESC is written as ␛, C1 controls as �, a tab as a space). mIRC
+    /// formatting codes stay when formatting is kept.
+    nonisolated static func terminalSafe(_ text: String, keepFormatting: Bool) -> String {
+        func unsafe(_ scalar: Unicode.Scalar) -> Bool {
+            let v = scalar.value
+            guard v < 0x20 || (0x7F..<0xA0).contains(v) else { return false }
+            return !(keepFormatting && formattingCodes.contains(v))
+        }
+        guard text.unicodeScalars.contains(where: unsafe) else { return text }
+        var out = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            guard unsafe(scalar) else {
+                out.append(scalar)
+                continue
+            }
+            switch scalar.value {
+            case 0x09: out.append(" ")
+            case 0..<0x20: out.append(Unicode.Scalar(0x2400 + scalar.value)!) // ␀ … ␟
+            case 0x7F: out.append("\u{2421}") // ␡
+            default: out.append("\u{FFFD}")
+            }
+        }
+        return String(out)
     }
 
     func write(_ line: Line, buffer: BufferID, name: String) {

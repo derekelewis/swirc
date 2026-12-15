@@ -100,6 +100,19 @@ import Testing
         #expect(writer.path(for: .channelList(server: "libera"), name: "list", date: day) == nil)
         let sneaky = try #require(writer.path(for: .query(server: "libera", nick: "../../etc"), name: "../../etc", date: day))
         #expect(!sneaky.contains("/../"))
+        let controls = try #require(writer.path(for: .query(server: "libera", nick: "a\u{1B}b\u{9B}c"), name: "a\u{1B}b\u{9B}c", date: day))
+        #expect(controls.hasPrefix("/logs/libera/a_b_c/"))
+    }
+
+    @Test func logLinesCannotCarryTerminalEscapes() {
+        let hostile = "hi\u{1B}]52;c;aGk=\u{07}\u{9B}2J\tx\u{7F}"
+        let safe = LogWriter.terminalSafe(hostile, keepFormatting: false)
+        #expect(safe == "hi\u{241B}]52;c;aGk=\u{2407}\u{FFFD}2J x\u{2421}")
+        #expect(!safe.unicodeScalars.contains { $0.value < 0x20 || (0x7F..<0xA0).contains($0.value) })
+        // mIRC formatting codes stay only when the log keeps formatting; SO is never one of them.
+        #expect(LogWriter.terminalSafe("\u{02}bold\u{0F}\u{0E}", keepFormatting: true) == "\u{02}bold\u{0F}\u{240E}")
+        #expect(LogWriter.terminalSafe("\u{02}bold\u{0F}", keepFormatting: false) == "\u{2402}bold\u{240F}")
+        #expect(LogWriter.terminalSafe("plain text ünïcode", keepFormatting: false) == "plain text ünïcode")
     }
 
     @Test func pastedControlCharactersAreCleaned() {
