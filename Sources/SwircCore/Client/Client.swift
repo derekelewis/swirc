@@ -311,12 +311,15 @@ public final class Client {
         // and localtime_r fails for years it can't represent: show "?" instead.
         guard let seconds = Int64(exactly: date.timeIntervalSince1970.rounded(.down)) else { return "?" }
         var time = time_t(seconds)
-        var parts = tm()
-        guard localtime_r(&time, &parts) != nil else { return "?" }
-        // CChar is signed on some platforms and unsigned on others; read it as bytes.
+        // tm has a pointer field (tm_zone), so Swift counts the type as unsafe. localtime_r and
+        // strftime get these locals' addresses for one call each, and strftime writes at most
+        // buffer.count bytes.
+        var parts = unsafe tm()
+        guard unsafe localtime_r(&time, &parts) != nil else { return "?" }
         var buffer = [CChar](repeating: 0, count: 128)
-        let n = strftime(&buffer, buffer.count, format, &parts)
-        return buffer.withUnsafeBytes { raw in String(decoding: raw.prefix(n), as: UTF8.self) }
+        let n = unsafe strftime(&buffer, buffer.count, format, &parts)
+        // CChar is signed on some platforms and unsigned on others; read it as bytes.
+        return String(decoding: buffer[..<n].lazy.map { UInt8(truncatingIfNeeded: $0) }, as: UTF8.self)
     }
 
     /// Appends a line to a buffer and every window that shows it.

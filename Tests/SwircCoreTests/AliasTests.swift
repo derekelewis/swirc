@@ -245,10 +245,12 @@ import Testing
 
     @Test func sendsThroughTheServer() async throws {
         let server = try await TestIRCServer.start()
+        defer { await server.stop() }
         let (client, _) = makeClient(port: server.port) { config in
             config.aliases = ["hello": "/join #c"]
             config.servers[0].perform = ["/hello"]
         }
+        defer { await client.shutdown() }
         client.start()
         // Aliases work in perform lines.
         #expect(await eventually { client.servers["test"]?.channel("#c")?.joined == true })
@@ -263,8 +265,5 @@ import Testing
         client.type("/alias hi /say hi $C, I am $N")
         client.type("/hi")
         #expect(await received(server, "PRIVMSG #c :hi #c, I am me"))
-
-        await client.shutdown()
-        await server.stop()
     }
 }

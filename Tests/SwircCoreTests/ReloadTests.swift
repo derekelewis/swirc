@@ -131,6 +131,7 @@ import Testing
 
     @Test func serversChannelsAndWindows() async throws {
         let server = try await TestIRCServer.start()
+        defer { await server.stop() }
         let file = ConfigFile()
         func configText(channels: String, realname: String = "Test Me", extra: String = "") -> String {
             """
@@ -156,6 +157,7 @@ import Testing
         let (client, _) = makeClient(port: server.port, channels: ["#a"]) { config in
             config = try! Config.load(path: file.path)
         }
+        defer { await client.shutdown() }
         client.environment.configPath = file.path
         client.start()
         #expect(await eventually { client.servers["test"]?.channel("#a")?.joined == true })
@@ -197,13 +199,11 @@ import Testing
         #expect(client.servers["test"]?.status == .connected)
         #expect(client.servers["second"]?.status == .connected)
         #expect(client.config.resolvedIdentity(for: client.servers["test"]!.config).realname == "New Name")
-
-        await client.shutdown()
-        await server.stop()
     }
 
     @Test func notifyChangesReachConnectedServers() async throws {
         let server = try await TestIRCServer.start()
+        defer { await server.stop() }
         let file = ConfigFile()
         func configText(nicks: String) -> String {
             """
@@ -225,6 +225,7 @@ import Testing
         let (client, _) = makeClient(port: server.port, channels: []) { config in
             config = try! Config.load(path: file.path)
         }
+        defer { await client.shutdown() }
         client.environment.configPath = file.path
         client.start()
         #expect(await received(server, "MONITOR + carol"))
@@ -234,8 +235,5 @@ import Testing
         #expect(await received(server, "MONITOR + dave"))
         #expect(await received(server, "MONITOR - carol"))
         #expect(client.notifyNicks == ["dave"])
-
-        await client.shutdown()
-        await server.stop()
     }
 }

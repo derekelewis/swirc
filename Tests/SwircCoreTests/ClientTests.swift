@@ -101,7 +101,9 @@ extension Client {
 
     @Test func connectsJoinsAndGivesEachChannelAWindow() async throws {
         let server = try await TestIRCServer.start()
+        defer { await server.stop() }
         let (client, _) = makeClient(port: server.port)
+        defer { await client.shutdown() }
         client.start()
         #expect(await eventually { client.servers["test"]?.channel("#b")?.joined == true })
         #expect(client.windows.count == 3)
@@ -112,12 +114,13 @@ extension Client {
         #expect(client.lines(.server("test")).contains { $0.text.contains("Welcome") })
         await client.shutdown()
         #expect(await server.state.receivedLines.contains { $0.hasPrefix("QUIT") })
-        await server.stop()
     }
 
     @Test func routesMessagesHighlightsAndQueries() async throws {
         let server = try await TestIRCServer.start()
+        defer { await server.stop() }
         let (client, capture) = makeClient(port: server.port)
+        defer { await client.shutdown() }
         client.start()
         #expect(await eventually { client.servers["test"]?.channel("#b")?.joined == true })
 
@@ -153,16 +156,15 @@ extension Client {
         #expect(await received(server, "PRIVMSG #a :\u{01}ACTION waves\u{01}"))
 
         bob.send("QUIT :bye")
-
-        await client.shutdown()
-        await server.stop()
     }
 
     @Test func mergedWindowClaimsChannelsAndCyclesTargets() async throws {
         let server = try await TestIRCServer.start()
+        defer { await server.stop() }
         let (client, _) = makeClient(port: server.port) { config in
             config.windows = [WindowConfig(name: "chat", buffers: ["channel:test/#*"])]
         }
+        defer { await client.shutdown() }
         client.start()
         #expect(await eventually { client.servers["test"]?.channel("#b")?.joined == true })
         // Claimed channels get no window of their own.
@@ -189,9 +191,6 @@ extension Client {
         #expect(screen.contains { $0.contains("<bob:#b> merged hello") })
         #expect(screen[28].contains("2:"))
         #expect(screen[29].hasPrefix("[#"))
-
-        await client.shutdown()
-        await server.stop()
     }
 
     /// Sends a PING through the client and waits for it, so anything the client sent before has
@@ -210,9 +209,11 @@ extension Client {
 
     @Test func closingAMergedWindowKeepsItsChannels() async throws {
         let server = try await TestIRCServer.start()
+        defer { await server.stop() }
         let (client, _) = makeClient(port: server.port) { config in
             config.windows = [WindowConfig(name: "chat", buffers: ["channel:test/#*", "list:test"])]
         }
+        defer { await client.shutdown() }
         client.start()
         #expect(await eventually { client.servers["test"]?.channel("#b")?.joined == true })
         let bob = await Peer.connect(nick: "bob", server: server)
@@ -252,14 +253,13 @@ extension Client {
         client.focus(client.statusWindow)
         client.type("/list -cached")
         #expect(client.windows(containing: list).count == 1)
-
-        await client.shutdown()
-        await server.stop()
     }
 
     @Test func closeOnARuntimeMergedWindowKeepsItsChannels() async throws {
         let server = try await TestIRCServer.start()
+        defer { await server.stop() }
         let (client, _) = makeClient(port: server.port)
+        defer { await client.shutdown() }
         client.start()
         #expect(await eventually { client.servers["test"]?.channel("#b")?.joined == true })
         #expect(client.windows.count == 3)
@@ -280,17 +280,16 @@ extension Client {
         client.focus(try #require(client.windows(containing: b).first))
         client.type("/close")
         #expect(await received(server, "PART #b"))
-
-        await client.shutdown()
-        await server.stop()
     }
 
     @Test func closingAMergedWindowWithoutAutoWindowsUsesTheStatusWindow() async throws {
         let server = try await TestIRCServer.start()
+        defer { await server.stop() }
         let (client, _) = makeClient(port: server.port) { config in
             config.ui.autoWindows = false
             config.windows = [WindowConfig(name: "chat", buffers: ["channel:test/#*"])]
         }
+        defer { await client.shutdown() }
         client.start()
         #expect(await eventually { client.servers["test"]?.channel("#b")?.joined == true })
         #expect(client.windows.count == 2)
@@ -304,16 +303,15 @@ extension Client {
         #expect(client.statusWindow.lines.elements.contains { $0.text == "Closed window 2 (chat); #a is now in the status window, #b is now in the status window" })
         #expect(await sync(client, server))
         #expect(await !server.state.receivedLines.contains { $0.hasPrefix("PART") })
-
-        await client.shutdown()
-        await server.stop()
     }
 
     @Test func joinHereAddsANewChannelToTheMergedWindow() async throws {
         let server = try await TestIRCServer.start()
+        defer { await server.stop() }
         let (client, _) = makeClient(port: server.port, channels: ["#a"]) { config in
             config.windows = [WindowConfig(name: "chat", buffers: ["channel:test/#a"])]
         }
+        defer { await client.shutdown() }
         client.start()
         #expect(await eventually { client.servers["test"]?.channel("#a")?.joined == true })
         let chat = client.windows[1]
@@ -341,14 +339,13 @@ extension Client {
         client.type("/window remove channel:test/#c")
         #expect(client.windows(containing: c).count == 1)
         #expect(client.windows(containing: c).first !== chat)
-
-        await client.shutdown()
-        await server.stop()
     }
 
     @Test func joinHereMovesAJoinedChannelIntoTheWindow() async throws {
         let server = try await TestIRCServer.start()
+        defer { await server.stop() }
         let (client, _) = makeClient(port: server.port)
+        defer { await client.shutdown() }
         client.start()
         #expect(await eventually { client.servers["test"]?.channel("#b")?.joined == true })
         #expect(client.windows.count == 3)
@@ -382,14 +379,13 @@ extension Client {
         #expect(client.windows(containing: b).map(\.id) == [windowA.id])
         #expect(!client.windows.contains { $0 === ownB })
         #expect(windowA.activeTarget == b)
-
-        await client.shutdown()
-        await server.stop()
     }
 
     @Test func joinHereIsRefusedInTheStatusWindow() async throws {
         let server = try await TestIRCServer.start()
+        defer { await server.stop() }
         let (client, _) = makeClient(port: server.port)
+        defer { await client.shutdown() }
         client.start()
         #expect(await eventually { client.servers["test"]?.channel("#b")?.joined == true })
 
@@ -400,16 +396,15 @@ extension Client {
         #expect(await !server.state.receivedLines.contains { $0.contains("#c") })
         client.editor.setText("/join -h")
         #expect(client.completionCandidates(for: "-h", atStart: false) == ["-here"])
-
-        await client.shutdown()
-        await server.stop()
     }
 
     @Test func notifiesWhenAWatchedNickComesOnline() async throws {
         let server = try await TestIRCServer.start()
+        defer { await server.stop() }
         let (client, capture) = makeClient(port: server.port, channels: []) { config in
             config.notify.nicks = ["carol"]
         }
+        defer { await client.shutdown() }
         client.start()
         #expect(await eventually { client.servers["test"]?.status == .connected })
         // The first answer says carol is offline; nothing is shown for that.
@@ -428,14 +423,13 @@ extension Client {
         #expect(client.notifyNicks == ["carol", "dave"])
         client.type("/notify del carol")
         #expect(client.notifyNicks == ["dave"])
-
-        await client.shutdown()
-        await server.stop()
     }
 
     @Test func channelListBrowserSortsFiltersAndJoins() async throws {
         let server = try await TestIRCServer.start()
+        defer { await server.stop() }
         let (client, _) = makeClient(port: server.port, channels: ["#big", "#small"])
+        defer { await client.shutdown() }
         client.start()
         #expect(await eventually { client.servers["test"]?.channel("#small")?.joined == true })
         let bob = await Peer.connect(nick: "bob", server: server)
@@ -457,14 +451,13 @@ extension Client {
         client.handleInput(.key(KeyPress(.enter)))
         #expect(await eventually { client.servers["test"]?.channel("#other")?.joined == true })
         #expect(client.currentTarget == .channel(server: "test", name: "#other"))
-
-        await client.shutdown()
-        await server.stop()
     }
 
     @Test func tabCompletesNicksChannelsAndCommands() async throws {
         let server = try await TestIRCServer.start()
+        defer { await server.stop() }
         let (client, _) = makeClient(port: server.port, channels: ["#alpha"])
+        defer { await client.shutdown() }
         client.start()
         let alpha = BufferID.channel(server: "test", name: "#alpha")
         #expect(await eventually { client.servers["test"]?.channel("#alpha")?.joined == true })
@@ -483,14 +476,13 @@ extension Client {
         for ch in "#al" { client.handleInput(.key(KeyPress(.character(ch)))) }
         client.handleInput(.key(KeyPress(.tab)))
         #expect(client.editor.text == "/join #alpha ")
-
-        await client.shutdown()
-        await server.stop()
     }
 
     @Test func multiLinePastesAskFirst() async throws {
         let server = try await TestIRCServer.start()
+        defer { await server.stop() }
         let (client, _) = makeClient(port: server.port, channels: ["#a"])
+        defer { await client.shutdown() }
         client.start()
         #expect(await eventually { client.servers["test"]?.channel("#a")?.joined == true })
         client.focus(client.windows(containing: a)[0])
@@ -508,19 +500,18 @@ extension Client {
 
         client.handleInput(.paste("single line"))
         #expect(client.editor.text == "single line")
-
-        await client.shutdown()
-        await server.stop()
     }
 
     @Test func writesLogFiles() async throws {
         let server = try await TestIRCServer.start()
+        defer { await server.stop() }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("swirc-logs-\(UUID().uuidString)").path
         defer { try? FileManager.default.removeItem(atPath: dir) }
         let (client, _) = makeClient(port: server.port, channels: ["#a"]) { config in
             config.logging.enabled = true
             config.logging.directory = dir
         }
+        defer { await client.shutdown() }
         client.start()
         // Wait for the names list too: JOIN comes first, and the line below is logged as <@me>
         // only once NAMES has made us an op.
@@ -538,12 +529,13 @@ extension Client {
         #expect(serverLog.contains("Welcome"))
         let attributes = try FileManager.default.attributesOfItem(atPath: "\(dir)/test/#a/\(day).log")
         #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
-        await server.stop()
     }
 
     @Test func answersCTCPRequestsIncludingOnesToYourself() async throws {
         let server = try await TestIRCServer.start()
+        defer { await server.stop() }
         let (client, _) = makeClient(port: server.port)
+        defer { await client.shutdown() }
         client.start()
         #expect(await eventually { client.servers["test"]?.channel("#b")?.joined == true })
         func sent(_ prefix: String) async -> Bool {
@@ -571,18 +563,17 @@ extension Client {
         client.handle(IRCMessage(parsing: ":me!me@h PRIVMSG bob :\u{1}VERSION\u{1}")!, server: client.servers["test"]!)
         try? await Task.sleep(for: .milliseconds(200))
         #expect(await server.state.receivedLines.filter { $0.hasPrefix("NOTICE") }.count == before)
-
-        await client.shutdown()
-        await server.stop()
     }
 
     @Test func privateMessageFloodsAreHeldAndNotificationsCapped() async throws {
         final class Clock { var now = Date() }
         let clock = Clock()
         let server = try await TestIRCServer.start()
+        defer { await server.stop() }
         let (client, capture) = makeClient(port: server.port) { config in
             config.notify.nicks = ["friend"]
         }
+        defer { await client.shutdown() }
         client.environment.now = { clock.now }
         client.start()
         #expect(await eventually { client.servers["test"]?.channel("#b")?.joined == true })
@@ -615,34 +606,33 @@ extension Client {
         #expect(await eventually { client.lines(query("newcomer")).contains { $0.text == "hello" } })
         #expect(notifications() == 6)
         #expect(client.servers["test"]?.holdingNewQueries == false)
-
-        await client.shutdown()
-        await server.stop()
     }
 
     @Test func floodLimitsCanBeTurnedOff() async throws {
         let server = try await TestIRCServer.start()
+        defer { await server.stop() }
         let (client, capture) = makeClient(port: server.port) { config in
             config.ui.newQueriesPerMinute = 0
             config.notify.desktopPerMinute = 0
         }
+        defer { await client.shutdown() }
         client.start()
         #expect(await eventually { client.servers["test"]?.channel("#b")?.joined == true })
         for i in 0..<20 { await server.state.broadcast(":spam\(i)!u@h PRIVMSG me :hi") }
         #expect(await eventually { client.buffers[.query(server: "test", nick: "spam19")] != nil })
         #expect(capture.writes.filter { $0.hasPrefix("\u{1B}]777;notify;") }.count == 20)
-        await client.shutdown()
-        await server.stop()
     }
 
     @Test func escapeSequencesFromOthersAreDefusedOnScreenAndInLogs() async throws {
         let server = try await TestIRCServer.start()
+        defer { await server.stop() }
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("swirc-logs-\(UUID().uuidString)").path
         defer { try? FileManager.default.removeItem(atPath: dir) }
         let (client, _) = makeClient(port: server.port, channels: ["#a"]) { config in
             config.logging.enabled = true
             config.logging.directory = dir
         }
+        defer { await client.shutdown() }
         client.start()
         #expect(await eventually { client.servers["test"]?.channel("#a")?.joined == true })
         let bob = await Peer.connect(nick: "bob", server: server)
@@ -662,12 +652,13 @@ extension Client {
         let log = try String(contentsOfFile: "\(dir)/test/#a/\(day).log", encoding: .utf8)
         #expect(log.contains("<bob> hi\u{241B}]0;owned\u{2407}\u{241B}]52;c;aGk=\u{2407}\u{FFFD}2J!"))
         #expect(!log.unicodeScalars.contains { ($0.value < 0x20 && $0 != "\n") || (0x7F..<0xA0).contains($0.value) })
-        await server.stop()
     }
 
     @Test func nicklistScrollsWithShiftPageKeysAndTheWheel() async throws {
         let server = try await TestIRCServer.start()
+        defer { await server.stop() }
         let (client, _) = makeClient(port: server.port)
+        defer { await client.shutdown() }
         client.start()
         #expect(await eventually { client.servers["test"]?.channel("#b")?.joined == true })
         let channel = try #require(client.servers["test"]?.channel("#a"))
@@ -714,13 +705,11 @@ extension Client {
         #expect(nicklist()[1] == "@me")
         client.focus(windowA)
         #expect(nicklist()[1] == "\u{2191} 31 more")
-
-        await client.shutdown()
-        await server.stop()
     }
 
     @Test func reportsEachLogFailureOnceInTheStatusWindow() async throws {
         let server = try await TestIRCServer.start()
+        defer { await server.stop() }
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("swirc-ro-\(UUID().uuidString)").path
         try FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o500])
         defer {
@@ -731,6 +720,7 @@ extension Client {
             config.logging.enabled = true
             config.logging.directory = "\(root)/logs"
         }
+        defer { await client.shutdown() }
         client.start()
         #expect(await eventually { client.servers["test"]?.channel("#a")?.joined == true })
         client.focus(client.windows(containing: a)[0])
@@ -745,8 +735,5 @@ extension Client {
         }
         #expect(errors.allSatisfy { $0.hasPrefix("Cannot open log file") })
         #expect(client.lines(a).filter(\.own).map(\.text) == ["one", "two"])
-
-        await client.shutdown()
-        await server.stop()
     }
 }

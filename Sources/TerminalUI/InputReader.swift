@@ -20,13 +20,12 @@ public final class InputReader: Sendable {
         let thread = Thread {
             var buffer = [UInt8](repeating: 0, count: 4096)
             while true {
-                var pfd = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
-                let ready = poll(&pfd, 1, -1)
+                let ready = POSIX.waitReadable(STDIN_FILENO, timeoutMilliseconds: -1)
                 if ready < 0 {
                     if errno == EINTR { continue }
                     break
                 }
-                let n = read(STDIN_FILENO, &buffer, buffer.count)
+                let n = POSIX.readSome(STDIN_FILENO, into: &buffer)
                 if n < 0 {
                     if errno == EINTR || errno == EAGAIN { continue }
                     break
@@ -35,9 +34,8 @@ public final class InputReader: Sendable {
                 var chunk = Array(buffer[0..<n])
                 // A trailing ESC may be the first byte of a sequence that has not arrived yet.
                 while chunk.last == 0x1B {
-                    var more = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
-                    guard poll(&more, 1, escapeTimeoutMilliseconds) > 0 else { break }
-                    let m = read(STDIN_FILENO, &buffer, buffer.count)
+                    guard POSIX.waitReadable(STDIN_FILENO, timeoutMilliseconds: escapeTimeoutMilliseconds) > 0 else { break }
+                    let m = POSIX.readSome(STDIN_FILENO, into: &buffer)
                     guard m > 0 else { break }
                     chunk.append(contentsOf: buffer[0..<m])
                 }

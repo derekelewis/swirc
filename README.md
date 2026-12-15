@@ -39,6 +39,11 @@ the Swift runtime installed.
 Run the tests with `swift test`. They include a small in-process IRC server, so they need no
 network.
 
+Every target is built with Swift's strict memory-safety checking, and its warnings are errors:
+code that uses raw pointers or another escape hatch must be marked `unsafe`, so
+`grep -rn "unsafe " Sources` lists all of it. In TerminalUI the libc calls that take pointers
+live in `POSIX.swift`.
+
 ## Configuration
 
 swirc reads `$XDG_CONFIG_HOME/swirc/config.toml`, which is usually `~/.config/swirc/config.toml`.
