@@ -74,11 +74,12 @@ func waitUntil(timeout: Duration = .seconds(5), _ condition: () async -> Bool) a
 
     @Test func registersWithSASLAndAnswersPing() async throws {
         let server = try await TestIRCServer.start(saslAccounts: ["tester": "secret"])
-        defer { Task { await server.stop() } }
+        defer { await server.stop() }
         let connection = ServerConnection(settings: settings(
             port: server.port,
             sasl: SASLConfiguration(mechanism: .plain(username: "tester", password: "secret"))
         ))
+        defer { connection.shutdown() }
         let reader = EventReader.make(connection.events)
         connection.connect()
 
@@ -105,29 +106,29 @@ func waitUntil(timeout: Duration = .seconds(5), _ condition: () async -> Bool) a
         connection.disconnect(quitMessage: "bye")
         _ = try await reader.next { if case .disconnected(_, nil) = $0 { return true } else { return false } }
         #expect(await server.state.receivedLines.contains("QUIT bye"))
-        connection.shutdown()
     }
 
     @Test func wrongSASLPasswordIsFatal() async throws {
         let server = try await TestIRCServer.start(saslAccounts: ["tester": "secret"])
-        defer { Task { await server.stop() } }
+        defer { await server.stop() }
         let connection = ServerConnection(settings: settings(
             port: server.port,
             sasl: SASLConfiguration(mechanism: .plain(username: "tester", password: "wrong"), required: true)
         ))
+        defer { connection.shutdown() }
         let reader = EventReader.make(connection.events)
         connection.connect()
         let event = try await reader.next { if case .disconnected = $0 { return true } else { return false } }
         guard case .disconnected(let reason, let reconnect) = event else { return }
         #expect(reason.contains("SASL authentication failed"))
         #expect(reconnect == nil)
-        connection.shutdown()
     }
 
     @Test func reconnectsAfterDrop() async throws {
         let server = try await TestIRCServer.start()
-        defer { Task { await server.stop() } }
+        defer { await server.stop() }
         let connection = ServerConnection(settings: settings(port: server.port))
+        defer { connection.shutdown() }
         let reader = EventReader.make(connection.events)
         connection.connect()
         _ = try await reader.next(where: isRegistered)
@@ -137,24 +138,23 @@ func waitUntil(timeout: Duration = .seconds(5), _ condition: () async -> Bool) a
         guard case .disconnected(_, let delay) = dropped else { return }
         #expect(delay != nil)
         _ = try await reader.next(timeout: .seconds(15), where: isRegistered)
-        connection.shutdown()
     }
 
     @Test func nickInUseFallsBack() async throws {
         let server = try await TestIRCServer.start()
-        defer { Task { await server.stop() } }
+        defer { await server.stop() }
         let first = ServerConnection(settings: settings(port: server.port, nick: "same"))
+        defer { first.shutdown() }
         let firstReader = EventReader.make(first.events)
         first.connect()
         _ = try await firstReader.next(where: isRegistered)
 
         let second = ServerConnection(settings: settings(port: server.port, nick: "same"))
+        defer { second.shutdown() }
         let secondReader = EventReader.make(second.events)
         second.connect()
         let registered = try await secondReader.next(where: isRegistered)
         #expect(registered == .session(.registered(nick: "same_")))
-        first.shutdown()
-        second.shutdown()
     }
 
     @Test func connectionRefusedSchedulesReconnect() async throws {
@@ -165,6 +165,7 @@ func waitUntil(timeout: Duration = .seconds(5), _ condition: () async -> Bool) a
         try await Task.sleep(for: .milliseconds(100))
 
         let connection = ServerConnection(settings: settings(port: port))
+        defer { connection.shutdown() }
         let reader = EventReader.make(connection.events)
         connection.connect()
         let event = try await reader.next { if case .disconnected = $0 { return true } else { return false } }
@@ -173,7 +174,6 @@ func waitUntil(timeout: Duration = .seconds(5), _ condition: () async -> Bool) a
         #expect(delay != nil)
         connection.disconnect()
         _ = try await reader.next { if case .disconnected(_, nil) = $0 { return true } else { return false } }
-        connection.shutdown()
     }
 }
 

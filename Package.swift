@@ -1,6 +1,13 @@
 // swift-tools-version:6.4
 import PackageDescription
 
+/// Every target is checked for memory safety: code that uses raw pointers or another escape
+/// hatch must say so with `unsafe`, and anything unmarked fails the build.
+let memorySafety: [SwiftSetting] = [
+    .strictMemorySafety(),
+    .treatWarning("StrictMemorySafety", as: .error),
+]
+
 let package = Package(
     name: "swirc",
     platforms: [
@@ -16,10 +23,10 @@ let package = Package(
     ],
     targets: [
         // A small TOML 1.0 parser used for the config file.
-        .target(name: "TOML"),
+        .target(name: "TOML", swiftSettings: memorySafety),
 
         // Sans-I/O IRC protocol: messages, tags, ISUPPORT, CAP/SASL/registration state machine.
-        .target(name: "IRCProtocol"),
+        .target(name: "IRCProtocol", swiftSettings: memorySafety),
 
         // SwiftNIO transport: TLS, line framing, keepalive, reconnect, flood control.
         .target(
@@ -29,16 +36,18 @@ let package = Package(
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOPosix", package: "swift-nio"),
                 .product(name: "NIOSSL", package: "swift-nio-ssl"),
-            ]
+            ],
+            swiftSettings: memorySafety
         ),
 
         // Terminal layer: raw mode, cell grid, diff renderer, Unicode width, keys, line editor.
-        .target(name: "TerminalUI"),
+        .target(name: "TerminalUI", swiftSettings: memorySafety),
 
         // The client: config, model, windows, commands, views, notify, logging.
         .target(
             name: "SwircCore",
-            dependencies: ["TOML", "IRCProtocol", "IRCNetwork", "TerminalUI"]
+            dependencies: ["TOML", "IRCProtocol", "IRCNetwork", "TerminalUI"],
+            swiftSettings: memorySafety
         ),
 
         .executableTarget(
@@ -46,7 +55,8 @@ let package = Package(
             dependencies: [
                 "SwircCore",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
-            ]
+            ],
+            swiftSettings: memorySafety
         ),
 
         // A tiny in-process IRC server used by the tests.
@@ -57,11 +67,12 @@ let package = Package(
                 "IRCNetwork",
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOPosix", package: "swift-nio"),
-            ]
+            ],
+            swiftSettings: memorySafety
         ),
 
-        .testTarget(name: "TOMLTests", dependencies: ["TOML"]),
-        .testTarget(name: "IRCProtocolTests", dependencies: ["IRCProtocol"]),
+        .testTarget(name: "TOMLTests", dependencies: ["TOML"], swiftSettings: memorySafety),
+        .testTarget(name: "IRCProtocolTests", dependencies: ["IRCProtocol"], swiftSettings: memorySafety),
         .testTarget(
             name: "IRCNetworkTests",
             dependencies: [
@@ -69,9 +80,10 @@ let package = Package(
                 "IRCTestServer",
                 .product(name: "NIOCore", package: "swift-nio"),
                 .product(name: "NIOEmbedded", package: "swift-nio"),
-            ]
+            ],
+            swiftSettings: memorySafety
         ),
-        .testTarget(name: "TerminalUITests", dependencies: ["TerminalUI"]),
-        .testTarget(name: "SwircCoreTests", dependencies: ["SwircCore", "IRCTestServer"]),
+        .testTarget(name: "TerminalUITests", dependencies: ["TerminalUI"], swiftSettings: memorySafety),
+        .testTarget(name: "SwircCoreTests", dependencies: ["SwircCore", "IRCTestServer"], swiftSettings: memorySafety),
     ]
 )
