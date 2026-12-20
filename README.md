@@ -23,10 +23,22 @@ interface with ANSI escape sequences (no curses) and talks to servers with Swift
 
 DCC, scripting and inline media are intentionally left out.
 
+## Installing
+
+On macOS 26 or later, install with Homebrew:
+
+```sh
+brew install derekelewis/swirc/swirc
+```
+
+That builds the latest release from source through the
+[derekelewis/homebrew-swirc](https://github.com/derekelewis/homebrew-swirc) tap. To build it
+yourself, see below.
+
 ## Building
 
-swirc needs Swift 6.4 or later: on macOS that is Xcode 27 or its command line tools, and the
-binary runs on macOS 27 or later. On Linux, use the Swift 6.4 toolchain from swift.org.
+swirc needs Swift 6.4 or later: on macOS that is Xcode 27 or its command line tools, which
+need macOS 26.6 or later. The binary runs on macOS 26 or later. On Linux, use the Swift 6.4 toolchain from swift.org.
 
 ```sh
 swift build -c release
@@ -357,3 +369,13 @@ log files open and reopens one when it needs it again.
 | `IRCTestServer` | a small IRC server used by the tests |
 
 The architecture document is at https://claude.ai/artifact/AS4quBUknujwEiSFzJohEp.
+
+## License
+
+Copyright (C) 2026 Derek Lewis
+
+swirc is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version. It is distributed in the hope that it will be
+useful, but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+FITNESS FOR A PARTICULAR PURPOSE. See [LICENSE](LICENSE) for the full text.

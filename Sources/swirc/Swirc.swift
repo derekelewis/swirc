@@ -12,7 +12,7 @@ struct Swirc: AsyncParsableCommand {
         Reads its configuration from $XDG_CONFIG_HOME/swirc/config.toml (~/.config/swirc/config.toml).
         Run `swirc --sample-config > ~/.config/swirc/config.toml` to start one.
         """,
-        version: "0.1.0"
+        version: swircVersion
     )
 
     @Option(name: [.short, .long], help: "Path to the config file.")
