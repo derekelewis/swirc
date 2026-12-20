@@ -1,0 +1,79 @@
+# Builds swirc and runs its tests on macOS and Linux, for every pull request and every push to
+# main.
+#
+# The macOS job runs on GitHub's Xcode 27 image (runner label xcode-27). The regular macOS
+# images (macos-latest, macos-26) stop at Xcode 26, which can't build Swift 6.4. Don't switch
+# to xcode-27-xlarge: larger runners are billed even on public repositories.
+#
+# The Linux job uses the official Swift container. Keep its version in step with
+# linux-release.yml.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  macos:
+    name: macOS
+    runs-on: xcode-27
+    steps:
+      - name: Check out
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Show the toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+
+      - name: Build
+        run: swift build -c release
+
+      - name: Run the binary
+        run: |
+          binary="$(swift build -c release --show-bin-path)/swirc"
+          "$binary" --version
+          "$binary" --sample-config > sample.toml
+          "$binary" --check-config --config sample.toml
+
+      - name: Test
+        run: swift test
+
+  linux:
+    name: Linux
+    runs-on: ubuntu-24.04
+    container: swift:6.4.4-noble
+    steps:
+      - name: Check out
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Show the toolchain
+        run: swift --version
+
+      - name: Build
+        run: swift build -c release
+
+      - name: Run the binary
+        run: |
+          binary="$(swift build -c release --show-bin-path)/swirc"
+          "$binary" --version
+          "$binary" --sample-config > sample.toml
+          "$binary" --check-config --config sample.toml
+
+      - name: Test
+        run: swift test
