@@ -91,7 +91,7 @@ jobs:
           version="$("$binary" --version)"
           echo "swirc --version: $version"
           if [ -n "$RELEASE_TAG" ] && [ "$version" != "${RELEASE_TAG#v}" ]; then
-            echo "::error::swirc says it is version $version but the release is $RELEASE_TAG. Bump the version in Sources/swirc/Swirc.swift and Sources/SwircCore/Client/Client.swift."
+            echo "::error::swirc says it is version $version but the release is $RELEASE_TAG. Bump swircVersion in Sources/SwircCore/Client/Client.swift before tagging."
             exit 1
           fi
           "$binary" --sample-config > sample.toml
