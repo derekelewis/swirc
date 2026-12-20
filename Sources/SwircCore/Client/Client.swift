@@ -6,6 +6,8 @@ import TerminalUI
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+#elseif canImport(Musl)
+import Musl
 #endif
 
 /// Hooks from the client to the program around it.

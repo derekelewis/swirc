@@ -1,0 +1,200 @@
+# Builds statically linked Linux binaries of swirc (x86_64 and aarch64) with the Swift Static
+# Linux SDK, which links against musl, so the same binary runs on any distribution with nothing
+# else installed. On a published release the tarballs are attached to that release; on a pull
+# request they are only built and tested.
+#
+# To add Linux binaries to a release that already exists, run this workflow by hand
+# (Actions > Linux release > Run workflow) and give it the release's tag.
+#
+# Updating Swift: change SWIFT_VERSION, the container image and the SDK URL and checksum
+# together. The SDK must match the compiler exactly. The URL and checksum are on
+# https://www.swift.org/install/linux/ under "Static Linux SDK".
+
+name: Linux release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to build and attach Linux binaries to, such as v0.1.1
+        required: true
+        type: string
+  pull_request:
+    paths:
+      - Sources/**
+      - Package.swift
+      - Package.resolved
+      - .github/workflows/linux-release.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-release-${{ github.event.release.tag_name || inputs.tag || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  SWIFT_VERSION: 6.4.4
+  STATIC_SDK_URL: https://download.swift.org/swift-6.4.4-release/static-sdk/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE_static-linux-0.1.0.artifactbundle.tar.gz
+  STATIC_SDK_CHECKSUM: 3360d7f1266fa76c74dd5ab91faab000486d536b3fcebea7166e36580c398e2c
+  # Empty on pull requests.
+  RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  build:
+    name: Build ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    # Keep in step with SWIFT_VERSION.
+    container: swift:6.4.4-noble
+    steps:
+      - name: Check out
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
+      - name: Install the Static Linux SDK
+        run: |
+          swift --version
+          if ! swift --version 2>&1 | grep -q "Swift version ${SWIFT_VERSION} "; then
+            echo "::error::The container's Swift is not ${SWIFT_VERSION}; update the container image and SWIFT_VERSION together."
+            exit 1
+          fi
+          swift sdk install "$STATIC_SDK_URL" --checksum "$STATIC_SDK_CHECKSUM"
+          swift sdk list
+
+      - name: Build
+        env:
+          SDK: ${{ matrix.arch }}-swift-linux-musl
+        run: |
+          swift build -c release --swift-sdk "$SDK" --product swirc
+          echo "BIN_PATH=$(swift build -c release --swift-sdk "$SDK" --show-bin-path)" >> "$GITHUB_ENV"
+
+      - name: Check the binary
+        run: |
+          binary="$BIN_PATH/swirc"
+          if readelf -lW "$binary" | grep -q INTERP || readelf -dW "$binary" | grep -q NEEDED; then
+            readelf -dW "$binary"
+            echo "::error::swirc is dynamically linked"
+            exit 1
+          fi
+          version="$("$binary" --version)"
+          echo "swirc --version: $version"
+          if [ -n "$RELEASE_TAG" ] && [ "$version" != "${RELEASE_TAG#v}" ]; then
+            echo "::error::swirc says it is version $version but the release is $RELEASE_TAG. Bump swircVersion in Sources/SwircCore/Client/Client.swift before tagging."
+            exit 1
+          fi
+          "$binary" --sample-config > sample.toml
+          "$binary" --check-config --config sample.toml
+
+      - name: Package
+        env:
+          NAME: swirc-linux-${{ matrix.arch }}
+        run: |
+          mkdir -p "dist/$NAME"
+          cp "$BIN_PATH/swirc" "dist/$NAME/swirc"
+          strip "dist/$NAME/swirc"
+          cp README.md "dist/$NAME/"
+          if [ -f LICENSE ]; then cp LICENSE "dist/$NAME/"; fi
+
+          # The licenses of everything linked into the binary besides swirc itself.
+          {
+            echo "swirc is statically linked with the libraries below."
+            echo
+            echo "From the Swift Static Linux SDK (Swift ${SWIFT_VERSION}):"
+            echo "  - the Swift standard library, Foundation and Dispatch: Apache License 2.0 with"
+            echo "    Runtime Library Exception, https://www.swift.org/legal/license.html"
+            echo "  - ICU, as bundled with Foundation: Unicode License v3, https://github.com/unicode-org/icu/blob/main/LICENSE"
+            echo "  - musl libc: MIT, https://git.musl-libc.org/cgit/musl/tree/COPYRIGHT"
+            echo
+            echo "Swift packages, with their license and notice files in full:"
+            for file in $(find .build/checkouts -type f \( -iname 'LICENSE*' -o -iname 'NOTICE*' \) -not -path '*/.git/*' | sort); do
+              echo
+              echo "================================================================================"
+              echo "${file#.build/checkouts/}"
+              echo "================================================================================"
+              echo
+              cat "$file"
+            done
+          } > "dist/$NAME/THIRD_PARTY_NOTICES"
+
+          tar -C dist --owner=0 --group=0 --numeric-owner -czf "dist/$NAME.tar.gz" "$NAME"
+          (cd dist && sha256sum "$NAME.tar.gz" > "$NAME.tar.gz.sha256" && cat "$NAME.tar.gz.sha256")
+          ls -l "dist/$NAME"
+
+      - name: Upload
+        uses: actions/upload-artifact@v7
+        with:
+          name: swirc-linux-${{ matrix.arch }}
+          path: |
+            dist/swirc-linux-${{ matrix.arch }}.tar.gz
+            dist/swirc-linux-${{ matrix.arch }}.tar.gz.sha256
+          if-no-files-found: error
+
+  # Runs the packaged binary on distributions that have neither Swift nor glibc's version of
+  # anything, to show it needs nothing installed.
+  test:
+    name: Test ${{ matrix.arch }} on ${{ matrix.image }}
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, aarch64]
+        image: ["alpine:3", "debian:oldstable-slim", "fedora:latest"]
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - name: Download
+        uses: actions/download-artifact@v8
+        with:
+          name: swirc-linux-${{ matrix.arch }}
+
+      - name: Run
+        env:
+          NAME: swirc-linux-${{ matrix.arch }}
+          IMAGE: ${{ matrix.image }}
+        run: |
+          sha256sum -c "$NAME.tar.gz.sha256"
+          tar xzf "$NAME.tar.gz"
+          docker run --rm -v "$PWD/$NAME:/opt/swirc:ro" "$IMAGE" sh -c '
+            set -e
+            /opt/swirc/swirc --version
+            /opt/swirc/swirc --sample-config > /tmp/config.toml
+            /opt/swirc/swirc --check-config --config /tmp/config.toml
+          '
+
+  publish:
+    name: Attach to release
+    if: github.event_name != 'pull_request'
+    needs: [build, test]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download
+        uses: actions/download-artifact@v8
+        with:
+          pattern: swirc-linux-*
+          merge-multiple: true
+          path: dist
+
+      - name: Upload to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ls -l dist
+          gh release upload "$RELEASE_TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
