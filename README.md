@@ -25,7 +25,7 @@ DCC, scripting and inline media are intentionally left out.
 
 ## Installing
 
-On macOS 27 or later, install with Homebrew:
+On macOS 26 or later, install with Homebrew:
 
 ```sh
 brew install derekelewis/swirc/swirc
@@ -37,8 +37,8 @@ yourself, see below.
 
 ## Building
 
-swirc needs Swift 6.4 or later: on macOS that is Xcode 27 or its command line tools, and the
-binary runs on macOS 27 or later. On Linux, use the Swift 6.4 toolchain from swift.org.
+swirc needs Swift 6.4 or later: on macOS that is Xcode 27 or its command line tools, which
+need macOS 26.6 or later. The binary runs on macOS 26 or later. On Linux, use the Swift 6.4 toolchain from swift.org.
 
 ```sh
 swift build -c release

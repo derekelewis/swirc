@@ -128,21 +128,29 @@ public final class Client {
         shuttingDown = true
         // Shielded so a cancelled caller still gives servers time to see the QUIT and still
         // closes the logs; without it the sleep below returns at once and the loop spins.
-        await withTaskCancellationShield {
-            for server in servers.values where server.connection != nil {
-                server.userRequestedDisconnect = true
-                server.connection?.disconnect(quitMessage: message ?? server.config.quitMessage ?? config.quitMessage)
-            }
-            let deadline = Date().addingTimeInterval(2.5)
-            while Date() < deadline, servers.values.contains(where: { $0.status != .disconnected && $0.connection != nil }) {
-                try? await Task.sleep(for: .milliseconds(50))
-            }
-            for server in servers.values {
-                server.isonTask?.cancel()
-                server.connection?.shutdown()
-            }
-            logger?.closeAll()
+        if #available(macOS 27, *) {
+            await withTaskCancellationShield { await quitAndClose(message: message) }
+        } else {
+            // No shields before macOS 27. A new unstructured task is never cancelled along
+            // with the task that awaits it, so it gives the same protection.
+            await Task { await quitAndClose(message: message) }.value
         }
+    }
+
+    private func quitAndClose(message: String?) async {
+        for server in servers.values where server.connection != nil {
+            server.userRequestedDisconnect = true
+            server.connection?.disconnect(quitMessage: message ?? server.config.quitMessage ?? config.quitMessage)
+        }
+        let deadline = Date().addingTimeInterval(2.5)
+        while Date() < deadline, servers.values.contains(where: { $0.status != .disconnected && $0.connection != nil }) {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        for server in servers.values {
+            server.isonTask?.cancel()
+            server.connection?.shutdown()
+        }
+        logger?.closeAll()
     }
 
     // MARK: Windows
@@ -487,4 +495,5 @@ public final class Client {
     }
 }
 
-let swircVersion = "0.1.0"
+/// The version that `--version`, the status bar and CTCP VERSION report. Bump it for each release.
+public let swircVersion = "0.1.1"
