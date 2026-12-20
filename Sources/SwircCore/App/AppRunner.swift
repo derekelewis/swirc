@@ -5,6 +5,8 @@ import TerminalUI
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+#elseif canImport(Musl)
+import Musl
 #endif
 
 /// Runs the full-screen client: terminal setup, input, signals, drawing and shutdown.
