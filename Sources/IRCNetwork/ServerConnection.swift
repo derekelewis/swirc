@@ -123,7 +123,8 @@ actor ConnectionWorker {
     private var lastReceived: ContinuousClock.Instant
     private var lastPingSent: ContinuousClock.Instant
     private var outstandingPing: (token: String, sentAt: ContinuousClock.Instant)?
-    private var pingCounter = 0
+    /// The name the server gave itself in 001, used as the lag PING token.
+    private var serverName: String?
     private var registered = false
     private var closeReason: String?
     private var fatal = false
@@ -293,6 +294,7 @@ actor ConnectionWorker {
         lastRefill = now
         tokens = Double(settings.floodBurst)
         outstandingPing = nil
+        serverName = nil
         events.yield(.connected(secure: settings.useTLS))
         perform(session.start())
     }
@@ -318,6 +320,9 @@ actor ConnectionWorker {
 
     private func receive(_ message: IRCMessage) {
         lastReceived = clock.now
+        if message.command == Numeric.welcome, let source = message.source, source.user == nil, source.host == nil {
+            serverName = source.nick
+        }
         perform(session.receive(message))
     }
 
@@ -352,9 +357,20 @@ actor ConnectionWorker {
 
     private func keepaliveLoop() async {
         while !Task.isCancelled {
-            do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            // Check at least as often as PINGs are due, so a short interval is honoured.
+            let tick = max(.milliseconds(50), min(.seconds(5), settings.pingInterval))
+            do { try await Task.sleep(for: tick) } catch { return }
             keepaliveTick()
         }
+    }
+
+    /// The token of a lag PING: the server's own name, or the host we dialled before 001.
+    ///
+    /// irssi and WeeChat do the same, so the PING says nothing about which client sent it.
+    /// Only one lag PING is outstanding at a time, so a fixed token still matches its PONG.
+    static func pingToken(serverName: String?, host: String) -> String {
+        if let serverName, !serverName.isEmpty, !serverName.contains(" ") { return serverName }
+        return host
     }
 
     private func keepaliveTick() {
@@ -373,8 +389,7 @@ actor ConnectionWorker {
             return
         }
         if registered, outstandingPing == nil, now - lastPingSent >= settings.pingInterval {
-            pingCounter += 1
-            let token = "swirc-\(pingCounter)"
+            let token = Self.pingToken(serverName: serverName, host: settings.host)
             outstandingPing = (token, now)
             lastPingSent = now
             enqueue(IRCMessage("PING", token), priority: true)

@@ -1,5 +1,5 @@
 import Foundation
-import IRCNetwork
+@testable import IRCNetwork
 import IRCProtocol
 import IRCTestServer
 import NIOCore
@@ -106,6 +106,36 @@ func waitUntil(timeout: Duration = .seconds(5), _ condition: () async -> Bool) a
         connection.disconnect(quitMessage: "bye")
         _ = try await reader.next { if case .disconnected(_, nil) = $0 { return true } else { return false } }
         #expect(await server.state.receivedLines.contains("QUIT bye"))
+    }
+
+    @Test func lagPingUsesTheServerNameAndMeasuresLag() async throws {
+        let server = try await TestIRCServer.start()
+        defer { await server.stop() }
+        var config = settings(port: server.port)
+        config.pingInterval = .milliseconds(200)
+        let connection = ServerConnection(settings: config)
+        defer { connection.shutdown() }
+        let reader = EventReader.make(connection.events)
+        connection.connect()
+
+        _ = try await reader.next(where: isRegistered)
+        let lag = try await reader.next { if case .lag = $0 { return true } else { return false } }
+        if case .lag(let duration) = lag {
+            #expect(duration >= .zero && duration < .seconds(5))
+        }
+        // A second round trip shows the fixed token keeps matching its PONG.
+        _ = try await reader.next { if case .lag = $0 { return true } else { return false } }
+
+        let pings = await server.state.receivedLines.filter { $0.hasPrefix("PING") }
+        #expect(pings.count >= 2)
+        #expect(pings.allSatisfy { $0 == "PING test.server" })
+    }
+
+    @Test func pingTokenFallsBackToTheDialledHost() {
+        #expect(ConnectionWorker.pingToken(serverName: "zinc.libera.chat", host: "irc.libera.chat") == "zinc.libera.chat")
+        #expect(ConnectionWorker.pingToken(serverName: nil, host: "irc.libera.chat") == "irc.libera.chat")
+        #expect(ConnectionWorker.pingToken(serverName: "", host: "irc.libera.chat") == "irc.libera.chat")
+        #expect(ConnectionWorker.pingToken(serverName: "bad name", host: "10.0.0.1") == "10.0.0.1")
     }
 
     @Test func wrongSASLPasswordIsFatal() async throws {
