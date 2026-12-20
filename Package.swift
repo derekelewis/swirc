@@ -11,7 +11,7 @@ let memorySafety: [SwiftSetting] = [
 let package = Package(
     name: "swirc",
     platforms: [
-        .macOS(.v27),
+        .macOS(.v26),
     ],
     products: [
         .executable(name: "swirc", targets: ["swirc"]),
