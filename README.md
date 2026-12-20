@@ -67,7 +67,8 @@ so they don't depend on the distribution's glibc. `.github/workflows/linux-relea
 them and attaches them to each GitHub release.
 
 Run the tests with `swift test`. They include a small in-process IRC server, so they need no
-network.
+network. `.github/workflows/ci.yml` builds swirc and runs the tests on macOS and Linux for every
+pull request and every push to `main`.
 
 Every target is built with Swift's strict memory-safety checking, and its warnings are errors:
 code that uses raw pointers or another escape hatch must be marked `unsafe`, so

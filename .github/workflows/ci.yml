@@ -1,0 +1,101 @@
+# Builds swirc and runs its tests on macOS and Linux, for every pull request and every push to
+# main.
+#
+# The macOS job runs on GitHub's Xcode 27 image (runner label xcode-27). The regular macOS
+# images (macos-latest, macos-26) stop at Xcode 26, which can't build Swift 6.4. Don't switch
+# to xcode-27-xlarge: larger runners are billed even on public repositories.
+#
+# The Linux jobs use the official Swift container. Keep its version in step with
+# linux-release.yml.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  macos:
+    name: macOS
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      # The image defaults to an older Xcode 27; use the one swirc is developed with.
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+    steps:
+      - name: Check out
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Show the toolchain
+        run: |
+          sw_vers
+          xcodebuild -version
+          swift --version
+
+      - name: Build
+        run: swift build -c release
+
+      - name: Run the binary
+        run: |
+          binary="$(swift build -c release --show-bin-path)/swirc"
+          "$binary" --version
+          "$binary" --sample-config > sample.toml
+          "$binary" --check-config --config sample.toml
+
+      - name: Test
+        run: swift test
+
+  linux:
+    name: Linux ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    container: swift:6.4.4-noble
+    timeout-minutes: 30
+    steps:
+      - name: Check out
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      # Container jobs run as root, and root can write into a read-only directory, so the
+      # ClientTests test that expects log writes under one to fail would fail itself. Build and
+      # test as an ordinary user instead. HOME has to point at that user's home, or SwiftPM
+      # writes its caches into root's.
+      - name: Add a non-root user
+        run: |
+          useradd --create-home ci
+          chown -R ci "$GITHUB_WORKSPACE"
+
+      - name: Show the toolchain
+        run: runuser -u ci -- env HOME=/home/ci swift --version
+
+      - name: Build
+        run: runuser -u ci -- env HOME=/home/ci swift build -c release
+
+      - name: Run the binary
+        run: |
+          binary="$(runuser -u ci -- env HOME=/home/ci swift build -c release --show-bin-path)/swirc"
+          runuser -u ci -- "$binary" --version
+          runuser -u ci -- "$binary" --sample-config > sample.toml
+          runuser -u ci -- "$binary" --check-config --config sample.toml
+
+      - name: Test
+        run: runuser -u ci -- env HOME=/home/ci swift test
