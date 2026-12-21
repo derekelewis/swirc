@@ -157,15 +157,12 @@ public final class Client {
     public func shutdown(message: String? = nil) async {
         guard !shuttingDown else { return }
         shuttingDown = true
-        // Shielded so a cancelled caller still gives servers time to see the QUIT and still
-        // closes the logs; without it the sleep below returns at once and the loop spins.
-        if #available(macOS 27, *) {
-            await withTaskCancellationShield { await quitAndClose(message: message) }
-        } else {
-            // No shields before macOS 27. A new unstructured task is never cancelled along
-            // with the task that awaits it, so it gives the same protection.
-            await Task { await quitAndClose(message: message) }.value
-        }
+        // Run in its own task, which isn't cancelled along with the caller, so a cancelled caller
+        // still gives servers time to see the QUIT and still closes the logs; otherwise the
+        // sleep in quitAndClose returns at once and the loop spins. Don't switch this to
+        // withTaskCancellationShield while macOS 26 is supported: even behind #available(macOS
+        // 27, *), Swift 6.4.4 links it so that swirc doesn't launch on macOS 26.
+        await Task { await quitAndClose(message: message) }.value
     }
 
     private func quitAndClose(message: String?) async {
