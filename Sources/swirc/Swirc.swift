@@ -72,6 +72,12 @@ struct Swirc: AsyncParsableCommand {
                 if !server.channels.isEmpty { details += ", joins \(server.channels.count) channels" }
                 print("  \(server.name): \(details)")
             }
+            for relay in loaded.relays {
+                var details = relay.socket.map { "Unix socket \($0)" } ?? "no listener"
+                details += relay.tokens.isEmpty ? ", token made at first start" : ", tokens \(relay.tokens.map(\.name).joined(separator: ", "))"
+                if !relay.enabled { details += ", disabled" }
+                print("  relay \(relay.name): \(details)")
+            }
             return
         }
 

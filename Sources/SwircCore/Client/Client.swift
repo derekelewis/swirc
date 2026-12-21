@@ -2,6 +2,7 @@ import Foundation
 import IRCNetwork
 import IRCProtocol
 import RelayProtocol
+import RelayServer
 import TerminalUI
 #if canImport(Darwin)
 import Darwin
@@ -64,6 +65,10 @@ public final class Client {
     var shownWindowIDs: Set<Int> = []
     /// True while a line typed in the TUI runs.
     var runningTerminalInput = false
+    /// The relays front-ends attach to, one per enabled `[[relay]]`.
+    var relayServers: [RelayServer] = []
+    /// Tells front-ends which run their buffer and line ids belong to.
+    let runID = Client.makeRunID()
 
     var editor = LineEditor()
     var completion: CompletionState?
@@ -125,6 +130,7 @@ public final class Client {
             let server = addServer(serverConfig)
             if serverConfig.autoconnect && autoconnect { connect(server) }
         }
+        startRelays()
         requestRender()
     }
 
@@ -158,6 +164,7 @@ public final class Client {
     }
 
     private func quitAndClose(message: String?) async {
+        await stopRelays()
         for server in servers.values where server.connection != nil {
             server.userRequestedDisconnect = true
             server.connection?.disconnect(quitMessage: message ?? server.config.quitMessage ?? config.quitMessage)
@@ -320,6 +327,7 @@ public final class Client {
         let renamed = Buffer(id: new, bid: buffer.bid, name: name, capacity: buffer.lines.capacity,
                              readSeq: buffer.readSeq, readTime: buffer.readTime)
         renamed.lines = buffer.lines
+        renamed.droppedThroughSeq = buffer.droppedThroughSeq
         renamed.unread = buffer.unread
         buffers[new] = renamed
         noteBufferChange(renamed)
@@ -371,7 +379,9 @@ public final class Client {
         let level: Activity = own ? .none : (activity ?? Self.defaultActivity(kind: kind, highlight: highlight, own: own))
         let line = Line(seq: lineSequence, time: when, timestamp: timestamp(when), kind: kind, nick: nick, prefix: prefix,
                         text: text, highlight: highlight, own: own, source: id, label: label(for: id), level: level)
-        buffer.lines.append(line)
+        if let dropped = buffer.lines.append(line) {
+            buffer.droppedThroughSeq = max(buffer.droppedThroughSeq, dropped.seq)
+        }
         // A new line is always after the read marker.
         buffer.unread.add(level.relayLevel)
         if eventHub != nil { emit(.line(relayLine(line, bid: buffer.bid))) }

@@ -289,6 +289,8 @@ your terminal.
   Searching scrollback).
 - `/alias [name [command]]`, `/unalias <name>` list, define and remove aliases (below).
 - `/reload` reads the config file again (see Reloading the config).
+- `/relay` lists the relays and the front-ends attached to them; `/relay kick <id>` disconnects
+  one (see Relay).
 
 `/notify add`, `/ignore` and `/alias` are saved in `$XDG_STATE_HOME/swirc/state.json`
 (`~/.local/state/swirc/state.json`).
@@ -388,6 +390,33 @@ any. People you already have a query with, and nicks on your notify list, are no
 `desktop_per_minute` in a minute; window activity still shows everything. swirc keeps at most 32
 log files open and reopens one when it needs it again.
 
+## Relay
+
+A relay lets other front-ends, such as a web app, attach to the swirc you are running and share
+its servers, buffers, scrollback and read positions. The terminal stays as it is. Each
+`[[relay]]` table in the config is its own relay with its own socket and tokens:
+
+```toml
+[[relay]]
+name = "local"
+socket = "~/.local/state/swirc/local.sock"
+max_clients = 8      # front-ends logged in at once
+sync_lines = 100     # lines per buffer a front-end gets when it attaches
+
+[[relay.tokens]]
+name = "web"
+token_command = "security find-generic-password -s swirc-relay-web -w"
+```
+
+A token can also be `token = "..."` (at least 16 characters) or `token_env = "NAME"`. A relay
+with no `[[relay.tokens]]` gets a random token, saved readable only by you in
+`relay-<name>.token` next to `state.json`. The socket is readable only by you too.
+
+Front-ends speak WebSocket on the socket: `GET /relay` with the subprotocol `swirc.v1`, then
+JSON messages, logging in with a token first. The status bar shows `[Relay: N]` while N
+front-ends are attached. Relay changes take effect when swirc restarts. The protocol is
+described at https://claude.ai/artifact/DYjndTDcyhvFRDqkdhuejz.
+
 ## Layout of the code
 
 | Module | What it does |
@@ -396,7 +425,9 @@ log files open and reopens one when it needs it again.
 | `IRCProtocol` | messages, tags, ISUPPORT, case mapping, formatting codes, CTCP, and the registration state machine (CAP, SASL, nick fallback) |
 | `IRCNetwork` | SwiftNIO connections with TLS, reconnect, keepalive and flood control |
 | `TerminalUI` | raw mode, the cell grid and diff renderer, Unicode widths, key decoding, the line editor |
-| `SwircCore` | config, servers, buffers, windows, commands, drawing, notify and logging |
+| `RelayProtocol` | the shared state and events that front-ends see through a relay |
+| `RelayServer` | the relay: WebSocket listener, token login, JSON messages to and from front-ends |
+| `SwircCore` | config, servers, buffers, windows, commands, drawing, notify, logging and the relay's core |
 | `swirc` | the command-line entry point |
 | `IRCTestServer` | a small IRC server used by the tests |
 

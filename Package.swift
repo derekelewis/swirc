@@ -46,10 +46,24 @@ let package = Package(
         // The relay protocol's objects and messages for front-ends; no networking.
         .target(name: "RelayProtocol", swiftSettings: memorySafety),
 
+        // Relay listeners for front-ends: WebSocket over Unix sockets, sessions, auth, keepalive.
+        .target(
+            name: "RelayServer",
+            dependencies: [
+                "RelayProtocol",
+                "IRCProtocol",
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "NIOHTTP1", package: "swift-nio"),
+                .product(name: "NIOWebSocket", package: "swift-nio"),
+            ],
+            swiftSettings: memorySafety
+        ),
+
         // The client: config, model, windows, commands, views, notify, logging.
         .target(
             name: "SwircCore",
-            dependencies: ["TOML", "IRCProtocol", "IRCNetwork", "TerminalUI", "RelayProtocol"],
+            dependencies: ["TOML", "IRCProtocol", "IRCNetwork", "TerminalUI", "RelayProtocol", "RelayServer"],
             swiftSettings: memorySafety
         ),
 
@@ -87,6 +101,25 @@ let package = Package(
             swiftSettings: memorySafety
         ),
         .testTarget(name: "TerminalUITests", dependencies: ["TerminalUI"], swiftSettings: memorySafety),
-        .testTarget(name: "SwircCoreTests", dependencies: ["SwircCore", "IRCTestServer", "RelayProtocol"], swiftSettings: memorySafety),
+        .testTarget(
+            name: "RelayServerTests",
+            dependencies: ["RelayServer", "RelayProtocol", .product(name: "NIOHTTP1", package: "swift-nio")],
+            swiftSettings: memorySafety
+        ),
+        .testTarget(
+            name: "SwircCoreTests",
+            dependencies: [
+                "SwircCore",
+                "IRCTestServer",
+                "RelayProtocol",
+                "RelayServer",
+                .product(name: "NIOCore", package: "swift-nio"),
+                .product(name: "NIOPosix", package: "swift-nio"),
+                .product(name: "NIOHTTP1", package: "swift-nio"),
+                .product(name: "NIOWebSocket", package: "swift-nio"),
+                .product(name: "NIOConcurrencyHelpers", package: "swift-nio"),
+            ],
+            swiftSettings: memorySafety
+        ),
     ]
 )

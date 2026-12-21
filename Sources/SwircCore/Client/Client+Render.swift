@@ -357,6 +357,8 @@ extension Client {
             let tenths = parts.seconds * 10 + (parts.attoseconds + 50_000_000_000_000_000) / 100_000_000_000_000_000
             item("Lag: \(tenths / 10).\(tenths % 10)s")
         }
+        let frontEnds = relayClientCount
+        if frontEnds > 0 { item("Relay: \(frontEnds)") }
         if window.scrollOffset > 0 {
             item(window.unseenWhileScrolled > 0 ? "more: \(window.unseenWhileScrolled)" : "scrolled")
         }

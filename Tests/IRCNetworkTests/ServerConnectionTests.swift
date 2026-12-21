@@ -11,13 +11,20 @@ actor EventReader {
     private var pending: [ConnectionEvent] = []
     private(set) var seen: [ConnectionEvent] = []
 
+    /// The stream ended: the connection shut down.
+    private(set) var finished = false
+
     static func make(_ stream: AsyncStream<ConnectionEvent>) -> EventReader {
         let reader = EventReader()
-        Task { for await event in stream { await reader.push(event) } }
+        Task {
+            for await event in stream { await reader.push(event) }
+            await reader.finish()
+        }
         return reader
     }
 
     private func push(_ event: ConnectionEvent) { pending.append(event) }
+    private func finish() { finished = true }
 
     func next(timeout: Duration = .seconds(10), where predicate: @Sendable (ConnectionEvent) -> Bool) async throws -> ConnectionEvent {
         let deadline = ContinuousClock.now + timeout
@@ -152,6 +159,20 @@ func waitUntil(timeout: Duration = .seconds(5), _ condition: () async -> Bool) a
         guard case .disconnected(let reason, let reconnect) = event else { return }
         #expect(reason.contains("SASL authentication failed"))
         #expect(reconnect == nil)
+    }
+
+    /// Shutting down while the TCP connect is under way must not crash when the connect then
+    /// completes (NIO traps on an async channel dropped without finishing its writer).
+    @Test func shutdownWhileConnecting() async throws {
+        let server = try await TestIRCServer.start()
+        defer { await server.stop() }
+        for _ in 0..<40 {
+            let connection = ServerConnection(settings: settings(port: server.port))
+            let reader = EventReader.make(connection.events)
+            connection.connect()
+            connection.shutdown()
+            #expect(await waitUntil { await reader.finished })
+        }
     }
 
     @Test func reconnectsAfterDrop() async throws {
