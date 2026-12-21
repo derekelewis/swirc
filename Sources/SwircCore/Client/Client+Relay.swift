@@ -42,6 +42,9 @@ extension Client: RelayHost {
     public func relayMembers(bid: Int) -> Result<[Relay.Member], RelayRequestError> {
         guard let buffer = buffer(bid: bid) else { return .failure(.noSuchBuffer(bid)) }
         guard buffer.id.isChannel else { return .failure(.badRequest("Buffer \(bid) is not a channel")) }
+        // Changes not yet sent go out first, so no member event after the answer repeats
+        // what it already holds.
+        flushCoreEvents()
         return .success(relayMembers(of: buffer))
     }
 

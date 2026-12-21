@@ -149,6 +149,36 @@ import Testing
         #expect(await web.response(to: 3)?["error"]?["code"] == .string("bad_request"))
     }
 
+    /// A nick list fetched with `members` already holds the changes not yet sent as member
+    /// events, so they go out before the answer and are not repeated after it.
+    @Test func memberListsAnswerAfterPendingChanges() async throws {
+        let server = try await TestIRCServer.start()
+        defer { await server.stop() }
+        let (client, _) = await started(server)
+        defer { await client.shutdown() }
+        let bidA = try #require(client.buffers[a]?.bid)
+        final class Events { var all: [Relay.Event] = [] }
+        let events = Events()
+        let observer = client.relaySubscribe { events.all.append($0) }
+        defer { client.relayUnsubscribe(observer) }
+        func addsDave() -> Int {
+            events.all.count { event in
+                if case .membersAdded(_, let members) = event { return members.contains { $0.nick == "dave" } }
+                return false
+            }
+        }
+
+        // dave joins; the member event would go out with the next flush, a moment later.
+        let state = try #require(client.servers["test"])
+        client.handle(try #require(IRCMessage(parsing: ":dave!d@h JOIN #a")), server: state)
+        #expect(addsDave() == 0)
+        let list = try client.relayMembers(bid: bidA).get()
+        #expect(list.contains { $0.nick == "dave" })
+        #expect(addsDave() == 1)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(addsDave() == 1)
+    }
+
     // MARK: Buffers
 
     @Test func buffersOpenAndCloseWithoutMovingTheTerminal() async throws {

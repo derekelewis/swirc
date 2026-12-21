@@ -156,11 +156,16 @@ Connections drop: phones sleep, laptops change networks, Cloudflare restarts its
 front-end reconnects, logs in again and syncs with `have`, naming the run and the newest line
 it holds in each buffer. swirc then sends only newer lines, and skips the `lines` message for
 buffers with nothing new. When a buffer has more new lines than `lines`, only the newest
-come, with `gap: true`:
+come, with `gap: true`.
+
+The snapshot still lists every server and buffer there is now, with every channel's nick list.
+Anything the front-end holds that it doesn't list went away while the front-end was gone:
+after the response, drop those servers and buffers, with their lines and members. Here
+buffer 15, a query, was closed in the terminal in the meantime:
 
 <!-- example: reconnect -->
 ```json
-{"id":2,"type":"sync","lines":100,"have":{"run":"k3v9q2ab","lines":{"1":40100,"2":40220,"12":40232}}}
+{"id":2,"type":"sync","lines":100,"have":{"run":"k3v9q2ab","lines":{"1":40100,"2":40220,"12":40232,"15":40234}}}
 {"type":"server","server":{"name":"libera","network":"Libera.Chat","status":"connected","nick":"derek","away":false,"account":"derek","secure":true,"lagMs":42,"userModes":"iw","isupport":{"casemapping":"rfc1459","prefix":[["o","@"],["v","+"]],"chantypes":"#&"}}}
 {"type":"windows","windows":[{"wid":1,"number":1,"name":"status","status":true,"buffers":[1,2],"patterns":[]},{"wid":2,"number":2,"status":false,"buffers":[12],"patterns":[],"target":12}]}
 {"type":"presence","present":true,"tui":{"focused":true,"lastInputAgo":12},"clients":[]}
@@ -395,9 +400,11 @@ gets a `buffer.read` event, and the terminal clears that buffer's activity:
 
 ### members
 
-One channel's nick list, in the terminal's order (by rank, then by nick). For a front-end
-that synced with `"members":"none"`, this also subscribes it to that channel's `member`
-events from then on, until the buffer closes, so the list it holds stays right.
+One channel's nick list, in the terminal's order (by rank, then by nick). It includes every
+change made before the response, and the [`member` and `members`](#members-and-member)
+events after it are changes since. For a front-end that synced with `"members":"none"`, this
+also subscribes it to that channel's member events from then on, until the buffer closes, so
+the list it holds stays right.
 
 <!-- example: members -->
 ```json
@@ -514,7 +521,7 @@ Answers at once with the `data` it was given, which may be any JSON value:
 | `buffer.read` | A read marker moved | any |
 | `line` | A line was added to a buffer | read |
 | `lines` | A buffer's lines, in a snapshot | read |
-| `members` | A channel's whole nick list, in a snapshot | read |
+| `members` | A channel's whole nick list, in a snapshot or after many changes at once | read |
 | `member` | Members joined, changed or left | read |
 | `list.progress` | A channel list is arriving | read |
 | `presence` | Combined presence changed | any |
@@ -566,16 +573,22 @@ A query renamed by a nick change keeps its bid and comes as a `buffer` event wit
 
 ### members and member
 
-`members` carries a whole nick list, in a snapshot. After that, `member` events change it:
-`add` with the members who joined (or the new nick after a nick change), `change` with
-members whose prefixes, away state or account changed, and `remove` with the nicks that left
-(or the old nick).
+`members` carries a channel's whole nick list and replaces the one the front-end holds for
+that bid. It comes in a snapshot, and also live, in place of `member` events, whenever more
+than 32 members change at once: when swirc joins a channel with more than 32 users, after a
+netsplit or a netjoin, and when it rejoins after reconnecting. Otherwise `member` events
+change the list: `add` with the members who joined (or the new nick after a nick change),
+`change` with members whose prefixes, away state or account changed, and `remove` with the
+nicks that left (or the old nick). Here bob joins, gets voice and carol leaves; then a
+netjoin brings back too many people to list one by one, so the whole list comes (shortened
+here):
 
 <!-- example: member -->
 ```json
 {"type":"member","bid":12,"op":"add","members":[{"nick":"bob","prefixes":"","user":"bob","host":"198.51.100.4","away":false}]}
 {"type":"member","bid":12,"op":"change","members":[{"nick":"bob","prefixes":"+","user":"bob","host":"198.51.100.4","away":false}]}
 {"type":"member","bid":12,"op":"remove","nicks":["carol"]}
+{"type":"members","bid":12,"members":[{"nick":"alice","prefixes":"@","user":"alice","host":"example.org","account":"alice","away":false},{"nick":"bob","prefixes":"+","user":"bob","host":"198.51.100.4","away":false},{"nick":"dave","prefixes":"","user":"dave","host":"192.0.2.44","away":false},{"nick":"derek","prefixes":"","user":"derek","host":"user/derek","account":"derek","away":false}]}
 ```
 
 ### server and server.removed

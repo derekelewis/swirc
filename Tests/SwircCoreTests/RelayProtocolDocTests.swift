@@ -85,6 +85,12 @@ import Testing
             .membersAdded(bid: 12, [Relay.Member(nick: "bob", prefixes: "", user: "bob", host: "198.51.100.4", account: nil, away: false)]),
             .membersChanged(bid: 12, [Relay.Member(nick: "bob", prefixes: "+", user: "bob", host: "198.51.100.4", account: nil, away: false)]),
             .membersRemoved(bid: 12, nicks: ["carol"]),
+            .members(bid: 12, [
+                Doc.members[0],
+                Relay.Member(nick: "bob", prefixes: "+", user: "bob", host: "198.51.100.4", account: nil, away: false),
+                Relay.Member(nick: "dave", prefixes: "", user: "dave", host: "192.0.2.44", account: nil, away: false),
+                Doc.members[2],
+            ]),
         ])),
         "server": Exchange(trigger: .events([.server(Doc.waiting), .serverRemoved(name: "oftc")])),
         "windows": Exchange(trigger: .events([.windows(Doc.windows + [
