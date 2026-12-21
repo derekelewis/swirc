@@ -1,7 +1,8 @@
 # Builds statically linked Linux binaries of swirc (x86_64 and aarch64) with the Swift Static
 # Linux SDK, which links against musl, so the same binary runs on any distribution with nothing
 # else installed. On a published release the tarballs are attached to that release, with a build
-# attestation for each; on a pull request they are only built and tested.
+# attestation for each, and then the Homebrew tap's bump workflow is started; on a pull request
+# they are only built and tested.
 #
 # To add Linux binaries to a release that already exists, run this workflow by hand
 # (Actions > Linux release > Run workflow) and give it the release's tag.
@@ -210,3 +211,36 @@ jobs:
         run: |
           ls -l dist
           gh release upload "$RELEASE_TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+
+  # Starts the "Bump swirc" workflow in the Homebrew tap, which checks the tag's signature and
+  # the attestations and then moves the formula to swirc's latest release. GitHub's own token
+  # can't reach another repository, so this uses the HOMEBREW_TAP_TOKEN secret: a fine-grained
+  # personal access token that can only run workflows in the tap. To make a new one when it
+  # expires: open this link, set Repository access to "Only select repositories" >
+  # derekelewis/homebrew-swirc, check that Actions is "Read and write", and generate it.
+  #   https://github.com/settings/personal-access-tokens/new?name=swirc+Homebrew+tap+bump&target_name=derekelewis&expires_in=366&actions=write
+  # Then replace the secret (Settings > Secrets and variables > Actions) and re-run this job.
+  bump-tap:
+    name: Bump Homebrew tap
+    if: github.event_name != 'pull_request'
+    needs: publish
+    runs-on: ubuntu-24.04
+    permissions: {}
+    steps:
+      - name: Start the tap's bump workflow
+        env:
+          GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          TAP: derekelewis/homebrew-swirc
+        run: |
+          fix="see the bump-tap job in .github/workflows/linux-release.yml for how to make one. Until then, run Bump swirc from the Actions tab of ${TAP}."
+          if [ -z "$GH_TOKEN" ]; then
+            echo "::error::The HOMEBREW_TAP_TOKEN secret isn't set; ${fix}"
+            exit 1
+          fi
+          if ! run_url=$(gh api -X POST "repos/${TAP}/actions/workflows/bump.yml/dispatches" \
+              -f ref=main -F return_run_details=true --jq .html_url); then
+            echo "::error::Couldn't start the tap's bump workflow. If HOMEBREW_TAP_TOKEN has expired, ${fix}"
+            exit 1
+          fi
+          echo "Started ${run_url}"
+          echo "Homebrew tap bump: ${run_url}" >> "$GITHUB_STEP_SUMMARY"
