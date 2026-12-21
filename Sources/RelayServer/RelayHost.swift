@@ -209,6 +209,12 @@ public struct RelaySettings: Sendable, Equatable {
     public var loginFailureLimit = 10
     public var loginFailureWindow: Duration = .seconds(60)
 
+    /// Connections the relay keeps open at once, counting ones that have not upgraded or
+    /// logged in yet: room for `maxClients` front-ends, as many logging in (at least 4), and
+    /// a few more. Past it new connections are closed at once, so that nobody who can reach a
+    /// listener can use up swirc's file descriptors.
+    public var maxConnections: Int { 2 * max(4, maxClients) + 4 }
+
     public init(name: String, socketPath: String?, listen: [RelayAddress] = [], tls: TLSFiles? = nil,
                 allowedOrigins: [String] = [], tokens: [Token], maxClients: Int = 8, syncLines: Int = 100,
                 authTimeout: Duration = .seconds(10), pingInterval: Duration = .seconds(30),

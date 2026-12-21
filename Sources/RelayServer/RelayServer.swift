@@ -40,7 +40,17 @@ public final class RelayServer {
     private var listenerChannels: [(label: String, channel: any Channel)] = []
     private(set) var sessions: [RelaySession] = []
     private var subscription: Int?
+    /// The listeners are open.
     private var running = false
+    /// `start()` is opening them.
+    private var starting = false
+    /// `stop()` was called. A relay is never started again after that; a new one takes its
+    /// place, so a start that `stop()` overtook closes whatever it opened.
+    private var stopped = false
+    /// Counts open connections against `settings.maxConnections`.
+    private let gate: ConnectionGate
+    private var lastGateNote: Date?
+    private var refusedSinceGateNote = 0
     /// The allowed origins, read on the event loop when a front-end upgrades.
     private let origins: NIOLockedValueBox<[String]>
 
@@ -58,6 +68,7 @@ public final class RelayServer {
         self.host = host
         self.group = group
         self.origins = NIOLockedValueBox(settings.allowedOrigins)
+        self.gate = ConnectionGate(limit: settings.maxConnections)
     }
 
     public var name: String { settings.name }
@@ -77,11 +88,18 @@ public final class RelayServer {
     /// Front-ends that have logged in.
     public var authenticatedCount: Int { sessions.count { $0.isAuthenticated } }
 
+    /// Connections open now, logged in or not.
+    var openConnections: Int { gate.open }
+
     // MARK: Starting and stopping
 
-    /// Opens the relay's listeners. If any cannot open, none stay open.
+    /// Opens the relay's listeners. If any cannot open, none stay open. A relay that was
+    /// stopped, even before or while starting, does not start.
     public func start() async throws(RelayError) {
-        guard !running else { return }
+        guard !running, !starting else { return }
+        guard !stopped else { throw RelayError("relay \(name) was stopped before it started") }
+        starting = true
+        defer { starting = false }
         guard settings.socketPath != nil || !settings.listen.isEmpty else {
             throw RelayError("relay \(name) has nothing to listen on: set socket or listen")
         }
@@ -96,10 +114,12 @@ public final class RelayServer {
         do throws(RelayError) {
             if let path = settings.socketPath {
                 opened.append((label: "unix:" + path, channel: try await openSocket(at: path)))
+                if stopped { throw RelayError("relay \(name) was stopped while starting") }
             }
             for address in settings.listen {
                 let channel = try await openTCP(address, tls: tlsContext)
                 opened.append((label: (tlsContext == nil ? "ws://" : "wss://") + address.description, channel: channel))
+                if stopped { throw RelayError("relay \(name) was stopped while starting") }
             }
         } catch {
             // Closing a Unix listener also removes its socket file.
@@ -167,6 +187,10 @@ public final class RelayServer {
     /// Tells every front-end why the relay is going away, closes them and the listeners, and
     /// removes the socket file.
     public func stop(reason: String) async {
+        stopped = true
+        // A start in progress sees `stopped` and closes what it opened; wait for that, so the
+        // socket and ports are free when this returns.
+        while starting { try? await Task.sleep(for: .milliseconds(10)) }
         guard running else { return }
         running = false
         let goodbye = ByteBuffer(string: Wire.shutdown(reason: reason))
@@ -193,6 +217,7 @@ public final class RelayServer {
         let old = settings
         settings = new
         origins.withLockedValue { $0 = new.allowedOrigins }
+        gate.setLimit(new.maxConnections)
         for session in sessions where session.isAuthenticated {
             guard let tokenName = session.tokenName,
                   let before = old.tokens.first(where: { $0.name == tokenName }) else { continue }
@@ -229,9 +254,15 @@ public final class RelayServer {
         let maxFrameSize = settings.maxMessageSize
         let owner = WeakServer(self)
         let origins = self.origins
+        let gate = self.gate
         return ServerBootstrap(group: group)
             .serverChannelOption(.backlog, value: 32)
             .childChannelInitializer { channel in
+                guard gate.admit() else {
+                    Task { @MainActor in owner.server?.connectionRefused() }
+                    return channel.eventLoop.makeFailedFuture(RelayError("too many connections"))
+                }
+                channel.closeFuture.whenComplete { _ in gate.release() }
                 let upgrader = NIOWebSocketServerUpgrader(
                     maxFrameSize: maxFrameSize,
                     automaticErrorHandling: true,
@@ -329,6 +360,17 @@ public final class RelayServer {
         guard let attributes = try? manager.attributesOfItem(atPath: path),
               attributes[.type] as? FileAttributeType == .typeSocket else { return }
         try? manager.removeItem(atPath: path)
+    }
+
+    /// Notes, at most once a minute, that new connections were closed at the door.
+    private func connectionRefused() {
+        refusedSinceGateNote += 1
+        let now = Date()
+        if let last = lastGateNote, now.timeIntervalSince(last) < 60 { return }
+        let count = refusedSinceGateNote == 1 ? "a connection" : "\(refusedSinceGateNote) connections"
+        host?.relayNote("relay \(name): refused \(count): \(settings.maxConnections) are open already, most of them not logged in", error: true)
+        lastGateNote = now
+        refusedSinceGateNote = 0
     }
 
     // MARK: Sessions
@@ -439,4 +481,37 @@ public final class RelayServer {
 private final class WeakServer {
     weak var server: RelayServer?
     init(_ server: RelayServer) { self.server = server }
+}
+
+/// Counts a relay's open connections, from accept to close, on the event loops.
+final class ConnectionGate: Sendable {
+    private struct State {
+        var open = 0
+        var limit: Int
+    }
+
+    private let state: NIOLockedValueBox<State>
+
+    init(limit: Int) {
+        state = NIOLockedValueBox(State(limit: limit))
+    }
+
+    func setLimit(_ limit: Int) {
+        state.withLockedValue { $0.limit = limit }
+    }
+
+    /// Takes a place for a new connection; false when the relay is full.
+    func admit() -> Bool {
+        state.withLockedValue { state in
+            guard state.open < state.limit else { return false }
+            state.open += 1
+            return true
+        }
+    }
+
+    func release() {
+        state.withLockedValue { $0.open = max(0, $0.open - 1) }
+    }
+
+    var open: Int { state.withLockedValue { $0.open } }
 }

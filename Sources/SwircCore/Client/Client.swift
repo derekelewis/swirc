@@ -67,6 +67,8 @@ public final class Client {
     var runningTerminalInput = false
     /// The relays front-ends attach to, one per enabled `[[relay]]`.
     var relayServers: [RelayServer] = []
+    /// The latest queued relay starts and stops; see `queueRelayWork`.
+    var relayLifecycle: Task<Void, Never>?
     /// Tells front-ends which run their buffer and line ids belong to.
     let runID = Client.makeRunID()
 

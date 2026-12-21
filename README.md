@@ -433,13 +433,18 @@ scope = "read"
 - **Browsers.** A connection that sends an `Origin` header must come from a page listed in
   `allowed_origins` (empty by default). Programs that are not browsers send none.
 - **Logins.** After 10 failed logins within a minute, a relay refuses every login until the
-  minute has passed. Logins and failures show in the status window.
+  minute has passed. Logins and failures show in the status window. A relay keeps at most twice
+  `max_clients` plus 4 connections open (at least 12), counting ones that have not logged in
+  yet, and closes any more at once.
 
 Front-ends speak WebSocket: `GET /relay` with the subprotocol `swirc.v1`, then JSON messages,
 logging in with a token first. The status bar shows `[Relay: N]` while N front-ends are
 attached. `/reload` applies relay changes: relays start and stop, a relay whose listeners
-changed restarts, and front-ends whose token was removed or changed are disconnected. The
-protocol is described at https://claude.ai/artifact/DYjndTDcyhvFRDqkdhuejz.
+changed restarts, and front-ends whose token was removed or changed are disconnected. Every
+`/reload` also runs token commands and reads token files again, so a rotated secret takes
+effect at once, and tries again to start relays that failed to. If a running relay's tokens
+can no longer be read, it stops until they can. The protocol is described at
+https://claude.ai/artifact/DYjndTDcyhvFRDqkdhuejz.
 
 ## Layout of the code
 

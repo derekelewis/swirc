@@ -61,9 +61,9 @@ extension Client {
             changes.append(new.logging.enabled ? "Logging to \(new.logging.directory)" : "Logging is off")
         }
 
-        if new.relays != old.relays {
-            changes += reloadRelays(from: old.relays)
-        }
+        // Every time, even with the tables unchanged: token commands and files are read again,
+        // and relays that failed to start are tried again.
+        changes += reloadRelays()
 
         let newNotify = notifyNicks
         let before = Set(oldNotify.map { $0.lowercased() })

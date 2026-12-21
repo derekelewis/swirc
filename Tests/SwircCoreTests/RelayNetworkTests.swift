@@ -309,6 +309,180 @@ import Testing
         #expect(await eventually { !FileManager.default.fileExists(atPath: movedPath) && !FileManager.default.fileExists(atPath: twoPath) })
     }
 
+    /// Relay starts and stops run in order, so quick /reloads never leave a relay listening
+    /// that nothing tracks, and a new relay never fights an old one for its socket.
+    @Test func quickReloadsDoNotRace() async throws {
+        let server = try await TestIRCServer.start()
+        defer { await server.stop() }
+        let (path, directory) = socketPath("one")
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        var one = RelayConfig(name: "one", socket: path)
+        one.tokens = [RelayTokenConfig(name: "web", secret: .plain(token))]
+        let client = await started(server) { $0.relays = [one] }
+        defer { await client.shutdown() }
+        #expect(await eventually { client.relayServers.first?.listeners == ["unix:" + path] })
+        func reload(_ relays: [RelayConfig]) -> [String] {
+            var next = client.config
+            next.relays = relays
+            return client.apply(next)
+        }
+        func settled() async { await client.relayLifecycle?.value }
+
+        // A rename that keeps the socket: the new relay takes it over once the old one let go.
+        var (web, _) = try await RelayTestClient.attach(path: path, token: token)
+        var home = one
+        home.name = "home"
+        #expect(Set(reload([home])) == ["Relay one stopped", "Relay home starting"])
+        await settled()
+        #expect(client.relayServers.map(\.name) == ["home"])
+        #expect(client.relayServers.first?.listeners == ["unix:" + path])
+        #expect(await web.closeCode() == 1001)
+        await web.close()
+        (web, _) = try await RelayTestClient.attach(path: path, token: token)
+
+        // A restart on a new socket, switched off before it got there: nothing listens anywhere.
+        let movedPath = directory + "/moved.sock"
+        var moved = home
+        moved.socket = movedPath
+        #expect(reload([moved]) == ["Relay home restarting on its new listeners"])
+        moved.enabled = false
+        #expect(reload([moved]) == ["Relay home stopped"])
+        await settled()
+        #expect(client.relayServers.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: path))
+        #expect(!FileManager.default.fileExists(atPath: movedPath))
+        await web.close()
+
+        // Switched off and straight back on, with a front-end attached: it listens again.
+        home.enabled = true
+        #expect(reload([home]) == ["Relay home starting"])
+        await settled()
+        (web, _) = try await RelayTestClient.attach(path: path, token: token)
+        home.enabled = false
+        #expect(reload([home]) == ["Relay home stopped"])
+        home.enabled = true
+        #expect(reload([home]) == ["Relay home starting"])
+        await settled()
+        #expect(await web.closeCode() == 1001)
+        await web.close()
+        #expect(client.relayServers.first?.listeners == ["unix:" + path])
+        let (again, _) = try await RelayTestClient.attach(path: path, token: token)
+        await again.close()
+    }
+
+    @Test func stopWinsOverAPendingStart() async throws {
+        let (path, directory) = socketPath()
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let (client, _) = makeClient(port: 1)
+        let relay = RelayServer(settings: RelaySettings(name: "early", socketPath: path, tokens: [.init(name: "web", value: token)]),
+                                host: client)
+        await relay.stop(reason: "gone")
+        await #expect(throws: RelayError("relay early was stopped before it started")) { try await relay.start() }
+        #expect(relay.listeners.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: path))
+    }
+
+    /// Every /reload reads token commands and token files again and retries relays that
+    /// could not start; a running relay whose tokens cannot be read stops.
+    @Test func reloadReadsTokensAgain() async throws {
+        let server = try await TestIRCServer.start()
+        defer { await server.stop() }
+        let (path, directory) = socketPath("one")
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        try FileManager.default.createDirectory(atPath: directory, withIntermediateDirectories: true)
+        let secretFile = directory + "/secret"
+        let first = "first-token-0123456789abc", second = "second-token-0123456789ab"
+        try first.write(toFile: secretFile, atomically: true, encoding: .utf8)
+        var one = RelayConfig(name: "one", socket: path)
+        one.tokens = [RelayTokenConfig(name: "web", secret: .command("cat \(secretFile)")),
+                      RelayTokenConfig(name: "ipad", secret: .plain("ipad-token-0123456789abcd"))]
+        let client = await started(server) { $0.relays = [one] }
+        defer { await client.shutdown() }
+        #expect(await eventually { client.relayServers.first?.listeners == ["unix:" + path] })
+        func reload() -> [String] { client.apply(client.config) }
+
+        // The secret is rotated, the config is not: the old token stops working.
+        let (web, _) = try await RelayTestClient.attach(path: path, token: first)
+        try second.write(toFile: secretFile, atomically: true, encoding: .utf8)
+        #expect(reload() == ["Relay one updated"])
+        #expect(await web.closeCode() == 4001)
+        await web.close()
+        let (rotated, _) = try await RelayTestClient.attach(path: path, token: second)
+        await rotated.close()
+        #expect(reload().isEmpty)
+
+        // The command fails: the relay stops instead of keeping tokens it can no longer check.
+        let (ipad, _) = try await RelayTestClient.attach(path: path, token: "ipad-token-0123456789abcd")
+        try FileManager.default.removeItem(atPath: secretFile)
+        #expect(reload() == ["Relay one stopped"])
+        #expect(client.lines(.status).contains { $0.text.contains("token web") && $0.text.contains("the relay is stopped until this is fixed") })
+        #expect(await ipad.closeCode() == 1001)
+        await ipad.close()
+        await client.relayLifecycle?.value
+        #expect(client.relayServers.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: path))
+
+        // Fixed, with the config untouched: the next /reload starts it.
+        try second.write(toFile: secretFile, atomically: true, encoding: .utf8)
+        #expect(reload() == ["Relay one starting"])
+        await client.relayLifecycle?.value
+        #expect(client.relayServers.first?.listeners == ["unix:" + path])
+
+        // A relay that failed to start (here its socket directory is a file) is tried again.
+        let blocked = directory + "/blocked"
+        try "".write(toFile: blocked, atomically: true, encoding: .utf8)
+        var two = RelayConfig(name: "two", socket: blocked + "/two.sock")
+        two.tokens = [RelayTokenConfig(name: "web", secret: .plain(token))]
+        var next = client.config
+        next.relays = [one, two]
+        #expect(client.apply(next) == ["Relay two starting"])
+        await client.relayLifecycle?.value
+        #expect(!client.relayServers.contains { $0.name == "two" })
+        try FileManager.default.removeItem(atPath: blocked)
+        #expect(reload() == ["Relay two starting"])
+        await client.relayLifecycle?.value
+        #expect(client.relayServers.first { $0.name == "two" }?.listeners == ["unix:" + blocked + "/two.sock"])
+    }
+
+    /// Connections that never upgrade or log in count against the relay's limit, so a peer
+    /// cannot hold open enough of them to use up swirc's file descriptors.
+    @Test func connectionsAreCappedBeforeTheUpgrade() async throws {
+        let server = try await TestIRCServer.start()
+        defer { await server.stop() }
+        let client = await started(server)
+        defer { await client.shutdown() }
+        let port = try await freePort()
+        let relay = try await startRelay(for: client) {
+            $0.listen = [RelayAddress(parsing: "127.0.0.1:\(port)")!]
+            $0.maxClients = 1
+        }
+        defer { await relay.stop(reason: "done") }
+        let limit = relay.settings.maxConnections
+        #expect(limit == 12)
+
+        func rawConnection() async throws -> any Channel {
+            try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton).connect(host: "127.0.0.1", port: port).get()
+        }
+        func closedSoon(_ channel: any Channel) async -> Bool {
+            await eventually(timeout: .seconds(1)) { !channel.isActive }
+        }
+        var idle: [any Channel] = []
+        for _ in 0..<limit { idle.append(try await rawConnection()) }
+        #expect(await eventually { relay.openConnections == limit })
+        let extra = try await rawConnection()
+        #expect(await closedSoon(extra))
+        #expect(await eventually { client.lines(.status).contains { $0.text.contains("refused a connection: 12 are open already") } })
+
+        // One goes away: there is room again.
+        try await idle.removeFirst().close()
+        #expect(await eventually { relay.openConnections == limit - 1 })
+        let (web, _) = try await RelayTestClient.attach(to: .tcp(host: "127.0.0.1", port: port), token: token)
+        #expect(relay.authenticatedCount == 1)
+        await web.close()
+        for channel in idle { try? await channel.close() }
+        #expect(await eventually { relay.openConnections == 0 })
+    }
+
     // MARK: Config
 
     @Test func networkRelayConfigIsChecked() throws {

@@ -79,62 +79,56 @@ extension Client: RelayHost {
     /// Starts every enabled `[[relay]]`. A relay that cannot start says why in the status
     /// window; the others and the rest of swirc carry on.
     func startRelays() {
+        var starting: [RelayServer] = []
         for relayConfig in config.relays where relayConfig.enabled {
             guard let settings = relaySettings(for: relayConfig) else { continue }
-            launchRelay(settings)
+            starting.append(addRelay(settings))
         }
+        queueRelayWork(stopping: [], starting: starting)
     }
 
-    /// Adds a relay and opens its listeners, after `waitFor` has stopped (a relay being
-    /// replaced, whose socket or port the new one takes over).
-    @discardableResult
-    func launchRelay(_ settings: RelaySettings, after waitFor: RelayServer? = nil) -> RelayServer {
-        let relay = RelayServer(settings: settings, host: self)
-        relayServers.append(relay)
-        Task { @MainActor [weak self] in
-            if let waitFor { await waitFor.stop(reason: "the relay's settings changed") }
-            do {
-                try await relay.start()
-                self?.info(.status, "relay \(relay.name): listening on \(relay.listeners.joined(separator: ", "))")
-            } catch {
-                self?.relayServers.removeAll { $0 === relay }
-                self?.error(.status, "\(error)")
-            }
-            self?.requestRender()
-        }
-        return relay
-    }
-
-    /// Applies `[[relay]]` changes after `/reload`: relays start and stop, a relay whose
+    /// Applies the `[[relay]]` tables after `/reload`: relays start and stop, a relay whose
     /// listeners changed restarts, and other changes apply to the running relay, which
-    /// disconnects front-ends whose token was removed or changed. Returns what changed.
-    func reloadRelays(from old: [RelayConfig]) -> [String] {
+    /// disconnects front-ends whose token was removed or changed. Every relay's tokens are
+    /// read again, so a secret rotated in a token command or token file takes effect, and a
+    /// relay that failed to start is tried again. A running relay whose tokens can no longer
+    /// be read is stopped rather than left with the old ones. Returns what changed.
+    func reloadRelays() -> [String] {
         var changes: [String] = []
+        var stopping: [(relay: RelayServer, reason: String)] = []
+        var starting: [RelayServer] = []
         let wanted = config.relays.filter(\.enabled)
         for relay in relayServers where !wanted.contains(where: { $0.name == relay.name }) {
             relayServers.removeAll { $0 === relay }
-            Task { await relay.stop(reason: "the relay was removed or switched off") }
+            stopping.append((relay, "the relay was removed or switched off"))
             changes.append("Relay \(relay.name) stopped")
         }
         for relayConfig in wanted {
             let running = relayServers.first { $0.name == relayConfig.name }
-            // An unchanged relay is left alone, without running its token commands again.
-            if running != nil, old.contains(relayConfig) { continue }
-            guard let settings = relaySettings(for: relayConfig) else { continue }
+            guard let settings = relaySettings(for: relayConfig, running: running != nil) else {
+                if let running {
+                    relayServers.removeAll { $0 === running }
+                    stopping.append((running, "the relay's tokens could not be read"))
+                    changes.append("Relay \(relayConfig.name) stopped")
+                }
+                continue
+            }
             guard let running else {
-                launchRelay(settings)
+                starting.append(addRelay(settings))
                 changes.append("Relay \(relayConfig.name) starting")
                 continue
             }
             if running.settings.needsRestart(for: settings) {
                 relayServers.removeAll { $0 === running }
-                launchRelay(settings, after: running)
+                stopping.append((running, "the relay's settings changed"))
+                starting.append(addRelay(settings))
                 changes.append("Relay \(relayConfig.name) restarting on its new listeners")
             } else if running.settings != settings {
                 running.update(settings)
                 changes.append("Relay \(relayConfig.name) updated")
             }
         }
+        queueRelayWork(stopping: stopping, starting: starting)
         return changes
     }
 
@@ -143,24 +137,64 @@ extension Client: RelayHost {
         let relays = relayServers
         relayServers = []
         for relay in relays { await relay.stop(reason: "swirc is quitting") }
+        // Relays a /reload dropped may still be closing.
+        await relayLifecycle?.value
+    }
+
+    /// Adds a relay that `queueRelayWork` will start; `/relay` lists it at once.
+    private func addRelay(_ settings: RelaySettings) -> RelayServer {
+        let relay = RelayServer(settings: settings, host: self)
+        relayServers.append(relay)
+        return relay
+    }
+
+    /// Stops and then starts relays, after the work queued before. Relay starts and stops
+    /// all run in this one line, so a relay never opens a socket or port that a relay being
+    /// stopped still holds, whatever /reload asked for in between (renames, swapped ports, a
+    /// relay switched off and on again).
+    private func queueRelayWork(stopping: [(relay: RelayServer, reason: String)], starting: [RelayServer]) {
+        guard !stopping.isEmpty || !starting.isEmpty else { return }
+        let previous = relayLifecycle
+        relayLifecycle = Task { @MainActor [weak self] in
+            await previous?.value
+            for (relay, reason) in stopping { await relay.stop(reason: reason) }
+            for relay in starting { await self?.openRelay(relay) }
+        }
+    }
+
+    private func openRelay(_ relay: RelayServer) async {
+        // A /reload since may have dropped it.
+        guard relayServers.contains(where: { $0 === relay }) else { return }
+        do {
+            try await relay.start()
+            // Dropped while starting: the stop queued behind this closes it again.
+            guard relayServers.contains(where: { $0 === relay }) else { return }
+            info(.status, "relay \(relay.name): listening on \(relay.listeners.joined(separator: ", "))")
+        } catch {
+            guard relayServers.contains(where: { $0 === relay }) else { return }
+            relayServers.removeAll { $0 === relay }
+            self.error(.status, "\(error)")
+        }
+        requestRender()
     }
 
     /// The settings for one relay with its tokens resolved, or nil after reporting why it
-    /// cannot start.
-    func relaySettings(for relayConfig: RelayConfig) -> RelaySettings? {
+    /// cannot start, or for a `running` relay, why it stops.
+    func relaySettings(for relayConfig: RelayConfig, running: Bool = false) -> RelaySettings? {
+        let outcome = running ? "the relay is stopped until this is fixed" : "the relay is not started"
         var tokens: [RelaySettings.Token] = []
         for token in relayConfig.tokens {
             let value: String
             do {
                 value = try token.secret.resolve()
             } catch {
-                self.error(.status, "relay \(relayConfig.name): token \(token.name): \(error); the relay is not started")
+                self.error(.status, "relay \(relayConfig.name): token \(token.name): \(error); \(outcome)")
                 return nil
             }
             // token = "..." is checked with the config; tokens from the environment or a
             // command are checked here.
             guard value.utf8.count >= RelaySettings.minimumTokenLength else {
-                self.error(.status, "relay \(relayConfig.name): token \(token.name) is shorter than \(RelaySettings.minimumTokenLength) characters; the relay is not started")
+                self.error(.status, "relay \(relayConfig.name): token \(token.name) is shorter than \(RelaySettings.minimumTokenLength) characters; \(outcome)")
                 return nil
             }
             tokens.append(RelaySettings.Token(name: token.name, value: value, scope: token.scope))
@@ -174,11 +208,13 @@ extension Client: RelayHost {
             do {
                 let (value, created) = try RelaySettings.generatedToken(at: path)
                 tokens.append(RelaySettings.Token(name: "default", value: value, scope: .full))
-                info(.status, created
-                     ? "relay \(relayConfig.name): no token configured, so swirc made one in \(path)"
-                     : "relay \(relayConfig.name): using the token in \(path)")
+                if created {
+                    info(.status, "relay \(relayConfig.name): no token configured, so swirc made one in \(path)")
+                } else if !running {
+                    info(.status, "relay \(relayConfig.name): using the token in \(path)")
+                }
             } catch {
-                self.error(.status, "relay \(relayConfig.name): \(error); the relay is not started")
+                self.error(.status, "relay \(relayConfig.name): \(error); \(outcome)")
                 return nil
             }
         }
