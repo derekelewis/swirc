@@ -1,7 +1,8 @@
 # swirc
 
-A terminal IRC client written in Swift, for macOS and Linux. It draws its own full-screen
-interface with ANSI escape sequences (no curses) and talks to servers with SwiftNIO.
+A minimalistic, modern, Swift-based ircII-style IRC client for the terminal on macOS and Linux,
+with few third-party dependencies. It draws its own full-screen interface with ANSI escape
+sequences (no curses) and talks to servers with SwiftNIO.
 
 - Several servers at once, each with its own nick, user name and real name, falling back to
   global defaults.
@@ -10,7 +11,7 @@ interface with ANSI escape sequences (no curses) and talks to servers with Swift
   `chghost` and `MONITOR`.
 - A window per channel and per private conversation, and a status window for everything the
   servers say.
-- BitchX-style merged windows: one window can show any mix of channels and queries from any
+- ircII-style merged windows: one window can show any mix of channels and queries from any
   server, chosen with patterns. `Ctrl-X` picks which of them your typing goes to.
 - A nick list beside each channel.
 - A channel list browser (`/list`) that sorts by users or name and filters as you type.

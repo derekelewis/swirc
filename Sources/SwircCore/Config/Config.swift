@@ -458,7 +458,7 @@ public struct Config: Sendable, Equatable {
     # ns = "/msg NickServ $*"
     # slap = "/me slaps $0 around a bit with a large trout"
 
-    # A BitchX-style window that merges channels and queries from several servers.
+    # An ircII-style window that merges channels and queries from several servers.
     # [[windows]]
     # name = "chat"
     # buffers = ["channel:libera/#swift", "query:*/*"]
