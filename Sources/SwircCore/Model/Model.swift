@@ -158,6 +158,9 @@ final class Line {
     /// was not logged.
     var logPosition: LogPosition?
 
+    /// The local day the line is from, such as `Sun 21 Dec 2026`.
+    private(set) lazy var day = Client.formatTime(time, format: "%a %d %b %Y")
+
     // Layout cache, keyed by width and whether the label is shown.
     var cachedWidth = -1
     var cachedLabeled = false
@@ -356,7 +359,6 @@ final class ChannelState {
     var receivingNames = false
     /// Set from our JOIN until the first end of NAMES.
     var syncing = false
-    var key: String?
     /// MODE was asked for since the last join.
     var modesRequested = false
     private var sortedCache: [Member]?

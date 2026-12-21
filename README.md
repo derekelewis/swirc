@@ -273,7 +273,8 @@ your terminal.
 `/help` lists them all and `/help <command>` explains one. The main ones:
 
 - `/connect <name>` connects to a configured server; `/connect irc.example.net 6697` connects
-  to any server (`-notls` for plain text). `/disconnect`, `/reconnect`, `/servers`.
+  to any server (`-notls` for plain text). While swirc waits to reconnect, `/connect` tries at
+  once. `/disconnect`, `/reconnect`, `/servers`.
 - `/join [-here]`, `/part`, `/cycle`, `/topic`, `/names`, `/invite`, `/kick`, `/ban`, `/unban`,
   `/kickban`, `/op`, `/deop`, `/voice`, `/devoice`, `/mode`.
 - `/msg`, `/query`, `/me`, `/notice`, `/ctcp`, `/say`.
@@ -300,6 +301,13 @@ swirc also keeps track of how far you have read in each channel and query. A win
 read once it is on screen, scrolled to the bottom, while the terminal has focus (a terminal that
 sends no focus events always counts as focused). The activity list shows the windows with lines
 you have not read yet.
+
+When the day changes, a row such as `— Sun 21 Dec 2026 —` shows it, and so does one above the
+oldest line if that is not from today. `timestamp_format = ""` hides these rows too.
+
+After a reconnect swirc joins the channels you were on, with their keys, and any configured
+channel it could not join before; it does not rejoin one you left or were kicked from. If you
+were away, it sets your away message again.
 
 ### Aliases
 

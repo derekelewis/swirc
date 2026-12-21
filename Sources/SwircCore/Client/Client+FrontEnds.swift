@@ -188,6 +188,7 @@ extension Client {
                 return
             }
             servers[serverName]?.channels.removeValue(forKey: folded)
+            servers[serverName]?.forgetChannel(folded)
             removeBuffer(id)
         case .query, .channelList:
             removeBuffer(id)

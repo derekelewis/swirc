@@ -29,10 +29,6 @@ extension Client {
 
     func handleDisconnect(_ server: ServerState, reason: String, reconnectIn: Duration?) {
         let wasConnected = server.status == .connected
-        let joined = server.channels.values.filter(\.joined)
-        if !joined.isEmpty {
-            server.rejoin = joined.map { ($0.name, $0.key) }
-        }
         for channel in server.channels.values {
             if channel.joined {
                 info(.channel(server: server.name, name: server.fold(channel.name)), "Disconnected from \(server.name)")
@@ -47,6 +43,7 @@ extension Client {
         server.channelList.cancelFetch()
         server.lag = nil
         server.registeredAt = nil
+        server.cycling.removeAll()
 
         let serverBuffer = BufferID.server(server.name)
         if let delay = reconnectIn {
@@ -79,7 +76,11 @@ extension Client {
             server.nick = nick
             server.status = .connected
             server.registeredAt = environment.now()
+            // A new connection starts without modes and not away.
+            server.userModes = ""
+            server.away = false
             info(serverBuffer, "Registered as \u{02}\(nick)\u{02}")
+            if let away = server.awayMessage { send(server, IRCMessage("AWAY", away)) }
         case .isupportChanged(let isupport):
             server.isupport = isupport
         case .motdFinished:
@@ -175,7 +176,8 @@ extension Client {
             addLine(channelID(server, name), kind: .topic,
                     text: "\u{02}\(source.nick)\u{02} changed the topic of \(channel.name) to: \(message.param(1) ?? "")\u{0F}", time: time)
         case "INVITE":
-            guard let source = message.source, let target = message.param(0), let channel = message.param(1) else { return }
+            guard let source = message.source, let target = message.param(0), let channel = message.param(1),
+                  !isIgnored(source) else { return }
             if server.isMe(target) {
                 addLine(replyBuffer(for: server), kind: .info, text: "\u{02}\(source.nick)\u{02} invites you to \u{02}\(channel)\u{02}",
                         time: time, activity: .highlight)
@@ -398,6 +400,12 @@ extension Client {
             server.channels[key] = channel
             channel.name = name
             channel.joined = true
+            server.noteJoined(name)
+            // The server sends these after a JOIN, but says nothing about a topic that is gone.
+            channel.topic = nil
+            channel.topicSetBy = nil
+            channel.topicTime = nil
+            channel.modes = ""
             channel.members.removeAll()
             channel.receivingNames = true
             channel.syncing = true
@@ -451,6 +459,14 @@ extension Client {
         let reason = message.param(1).flatMap { $0.isEmpty ? nil : " [\($0)\u{0F}]" } ?? ""
         if server.isMe(source.nick) {
             channel.joined = false
+            if server.cycling.remove(key) != nil {
+                // The JOIN that follows fills the same window.
+                channel.members.removeAll()
+                channel.invalidateSort()
+                addLine(id, kind: .part, text: "You have left \(channel.name)\(reason)", time: time, activity: Activity.none)
+                return
+            }
+            server.forgetChannel(name)
             addLine(id, kind: .part, text: "You have left \(channel.name)\(reason)", time: time, activity: Activity.none)
             server.channels.removeValue(forKey: key)
             removeBuffer(id)
@@ -469,6 +485,8 @@ extension Client {
         let reason = message.param(2).map { " [\($0)\u{0F}]" } ?? ""
         if server.isMe(victim) {
             channel.joined = false
+            server.forgetChannel(name)
+            server.cycling.remove(server.fold(name))
             channel.members.removeAll()
             channel.invalidateSort()
             addLine(id, kind: .kick, text: "You were kicked from \(channel.name) by \u{02}\(source.nick)\u{02}\(reason)",
@@ -562,7 +580,7 @@ extension Client {
                 continue
             }
             if server.isupport.modeTakesParameter(mode, adding: adding) {
-                if mode == "k" { channel.key = adding ? message.param(argumentIndex) : nil }
+                if mode == "k" { server.setChannelKey(channel.name, adding ? message.param(argumentIndex) : nil) }
                 argumentIndex += 1
                 if server.isupport.listModes.contains(mode) { continue }
             }

@@ -419,12 +419,13 @@ public final class Client {
 
     /// Appends a line to a window, keeping the view still while the user reads history.
     func show(_ line: Line, in window: Window) {
+        let previous = window.lines.last
         window.lines.append(line)
         guard window.scrollOffset > 0 else { return }
         window.unseenWhileScrolled += 1
         let rows = LineLayout.rows(for: line, width: max(10, window.layoutWidth), labeled: window.isMerged,
                                    casemapping: casemapping(for: line.source)).count
-        window.scrollOffset += rows
+        window.scrollOffset += rows + (dayChange(before: line, after: previous) == nil ? 0 : 1)
     }
 
     nonisolated static func defaultActivity(kind: LineKind, highlight: Bool, own: Bool) -> Activity {
@@ -576,14 +577,21 @@ public final class Client {
         server.connection?.disconnect(quitMessage: message ?? server.config.quitMessage ?? config.quitMessage)
     }
 
-    /// Sends a message on `server` if it is connected.
-    func send(_ server: ServerState, _ message: IRCMessage) {
+    /// Sends a message on `server` if it is connected; otherwise says so and returns false.
+    @discardableResult
+    func send(_ server: ServerState, _ message: IRCMessage) -> Bool {
         guard let connection = server.connection, server.status == .connected || server.status == .registering else {
             error(replyBuffer(for: server), "Not connected to \(server.name)")
-            return
+            return false
         }
         noteCommandSent(to: server)
+        switch message.command {
+        case "JOIN": server.noteJoinSent(message)
+        case "AWAY": server.awayMessage = message.param(0).flatMap { $0.isEmpty ? nil : $0 }
+        default: break
+        }
         connection.send(message)
+        return true
     }
 }
 

@@ -237,9 +237,6 @@ extension Client {
             } else {
                 pendingJoinFocus = (server.name, Set(names.map { server.fold($0) }))
             }
-            for (i, n) in names.enumerated() where i < keys.count {
-                server.channels[server.fold(n)]?.key = keys[i]
-            }
             send(server, keys.isEmpty ? IRCMessage("JOIN", names.joined(separator: ","))
                                       : IRCMessage("JOIN", names.joined(separator: ","), keys.joined(separator: ",")))
         case "part", "leave":
@@ -257,7 +254,10 @@ extension Client {
         case "cycle":
             guard let (server, channel) = needChannel(words.first) else { return }
             if isFrontEndCommand { forgetPendingJoinFocus(server, [channel]) }
-            let key = server.channel(channel)?.key
+            let key = server.channelKey(channel)
+            if server.channel(channel)?.joined == true, server.status == .connected {
+                server.cycling.insert(server.fold(channel))
+            }
             send(server, IRCMessage("PART", channel, "Cycling"))
             send(server, key.map { IRCMessage("JOIN", channel, $0) } ?? IRCMessage("JOIN", channel))
         case "msg", "m":
@@ -269,7 +269,7 @@ extension Client {
                 say(text, to: id)
             } else {
                 for chunk in MessageSplitter.split(text, maxBytes: server.messageBudget(target: target)) {
-                    send(server, IRCMessage("PRIVMSG", target, chunk))
+                    guard send(server, IRCMessage("PRIVMSG", target, chunk)) else { return }
                     addLine(out, kind: .info, text: "→ *\(target)* \(chunk)")
                 }
             }
@@ -290,12 +290,12 @@ extension Client {
         case "notice":
             guard let server = needServer(), words.count >= 2 else { error(out, "Usage: /notice <target> <text>"); return }
             let text = String(args.dropFirst(words[0].count).drop { $0 == " " })
-            send(server, IRCMessage("NOTICE", words[0], text))
+            guard send(server, IRCMessage("NOTICE", words[0], text)) else { return }
             addLine(out, kind: .info, text: "→ -\(words[0])- \(text)")
         case "ctcp":
             guard let server = needServer(), words.count >= 2 else { error(out, "Usage: /ctcp <target> <command> [args]"); return }
             let argument = words.count > 2 ? words.dropFirst(2).joined(separator: " ") : nil
-            send(server, IRCMessage("PRIVMSG", words[0], CTCPMessage(command: words[1], argument: argument).encoded))
+            guard send(server, IRCMessage("PRIVMSG", words[0], CTCPMessage(command: words[1], argument: argument).encoded)) else { return }
             info(out, "CTCP \(words[1].uppercased()) sent to \(words[0])")
         case "nick":
             guard let server = needServer(), let nick = words.first else { error(out, "Usage: /nick <newnick>"); return }
@@ -366,11 +366,9 @@ extension Client {
             send(server, IRCMessage("INVITE", nick, channel))
         case "away":
             guard !servers.isEmpty else { return }
-            for s in servers.values where s.status == .connected {
-                send(s, args.isEmpty ? IRCMessage("AWAY") : IRCMessage("AWAY", args))
-            }
+            setAway(args.isEmpty ? nil : args)
         case "back":
-            for s in servers.values where s.status == .connected { send(s, IRCMessage("AWAY")) }
+            setAway(nil)
         case "list":
             commandList(words)
         case "window", "win", "w":
@@ -415,6 +413,17 @@ extension Client {
             environment.quit(0)
         default:
             error(out, "Unknown command /\(name). Type /help for a list.")
+        }
+    }
+
+    /// Sets or clears away on every server. One that is not connected gets it when it connects.
+    func setAway(_ message: String?) {
+        for server in servers.values {
+            if server.status == .connected {
+                send(server, message.map { IRCMessage("AWAY", $0) } ?? IRCMessage("AWAY"))
+            } else {
+                server.awayMessage = message
+            }
         }
     }
 
@@ -517,11 +526,11 @@ extension Client {
     func commandConnect(_ words: [String]) {
         let out = outputBuffer
         guard let first = words.first else {
-            if let server = currentServer { connect(server) } else { error(out, "Usage: /connect <server name | host [port] [-tls|-notls]>") }
+            if let server = currentServer { connectUnlessConnected(server) } else { error(out, "Usage: /connect <server name | host [port] [-tls|-notls]>") }
             return
         }
         if let existing = servers[first] ?? servers.values.first(where: { $0.config.host.lowercased() == first.lowercased() }) {
-            connect(existing)
+            connectUnlessConnected(existing)
             return
         }
         var port: Int?
@@ -546,6 +555,24 @@ extension Client {
         let server = addServer(serverConfig)
         server.rejoin = []
         if !isFrontEndCommand, let window = windows.first(where: { $0.isStatus }) { window.server = serverName }
+        connect(server)
+    }
+
+    /// /connect to a server swirc knows. A link that is up, or coming up, is left alone, unless
+    /// it is closing after a /disconnect.
+    func connectUnlessConnected(_ server: ServerState) {
+        if !server.userRequestedDisconnect {
+            switch server.status {
+            case .connected:
+                info(outputBuffer, "Already connected to \(server.name). /reconnect \(server.name) starts over.")
+                return
+            case .connecting, .registering:
+                info(outputBuffer, "Already connecting to \(server.name).")
+                return
+            case .disconnected, .waitingToReconnect:
+                break
+            }
+        }
         connect(server)
     }
 
@@ -578,6 +605,10 @@ extension Client {
         }
         query.filter = filter.joined(separator: " ")
         let fetch = !cached || list.entries.isEmpty
+        if fetch, server.status != .connected {
+            error(outputBuffer, "Not connected to \(server.name)")
+            return
+        }
         if isFrontEndCommand {
             // Front-ends filter the list with their own queries, so they fetch all of it, and
             // the TUI's browser keeps its filter and position. A fetch already running is enough.
@@ -682,12 +713,23 @@ extension Client {
             closeAutoWindowsClaimed(by: window)
             info(out, "Window \(windowNumber(window)) now shows \(rest)")
         case "remove":
-            let before = window.patterns.count
-            window.patterns.removeAll { "\($0.kind):\($0.server)/\($0.name)" == rest || BufferPattern(parsing: rest) == $0 }
-            window.buffers.removeAll { $0.description == rest }
-            if window.patterns.count == before { error(out, "No such pattern in this window"); return }
+            let before = window.patterns.count + window.buffers.count
+            let wanted = rest.lowercased()
+            window.patterns.removeAll { $0.description.lowercased() == wanted || BufferPattern(parsing: rest) == $0 }
+            window.buffers.removeAll { id in
+                let name = buffers[id]?.name ?? ""
+                let typed = id.isChannel ? "channel:\(id.server ?? "")/\(name)" : (id.isQuery ? "query:\(id.server ?? "")/\(name)" : "")
+                return id.description.lowercased() == wanted || typed.lowercased() == wanted
+            }
+            if window.patterns.count + window.buffers.count == before { error(out, "Nothing in this window matches \(rest)"); return }
+            // Typed text must not go on to something the window no longer shows.
+            if let target = window.activeTarget, !window.contains(target, displayName: buffers[target]?.name ?? "") {
+                window.activeTarget = nil
+            }
             backfill(window)
-            for id in buffers.keys where windows(containing: id).isEmpty { ensureWindow(for: id) }
+            for buffer in buffers.values.sorted(by: { $0.bid < $1.bid }) where windows(containing: buffer.id).isEmpty {
+                ensureWindow(for: buffer.id)
+            }
         case "name":
             window.name = rest.isEmpty ? nil : rest
         case "list":
@@ -795,6 +837,7 @@ extension Client {
                     return // the PART reply closes the window
                 }
                 servers[serverName]?.channels.removeValue(forKey: servers[serverName]?.fold(buffers[id]?.name ?? "") ?? "")
+                servers[serverName]?.forgetChannel(buffers[id]?.name ?? "")
                 removeBuffer(id)
             case .query, .channelList:
                 removeBuffer(id)

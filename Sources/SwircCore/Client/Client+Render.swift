@@ -171,6 +171,11 @@ extension Client {
             let rows = LineLayout.rows(for: line, width: width, labeled: labeled, casemapping: casemapping(for: line.source))
             collected.append(contentsOf: rows.reversed())
             index -= 1
+            if let day = dayChange(before: line, after: index >= 0 ? lines[index] : nil) {
+                var row: [StyledChar] = []
+                row.append("— \(day) —", Theme.dim)
+                collected.append(row)
+            }
         }
         // Clamp the scroll position to the history we have.
         if collected.count < wanted {
@@ -189,6 +194,15 @@ extension Client {
             }
             row -= 1
         }
+    }
+
+    /// The day to show in a row of its own above `line`, or nil: when it is another day than that
+    /// of the line before it, and above the oldest line unless that one is from today. Hidden
+    /// timestamps hide the day too.
+    func dayChange(before line: Line, after previous: Line?) -> String? {
+        guard !line.timestamp.isEmpty, line.day != "?" else { return nil }
+        let before = previous?.day ?? Self.formatTime(environment.now(), format: "%a %d %b %Y")
+        return line.day == before ? nil : line.day
     }
 
     /// Whether `line` shows where it came from when drawn in `window`.

@@ -30,8 +30,15 @@ final class ServerState {
     var lag: Duration?
 
     var channels: [String: ChannelState] = [:]
-    /// Channels to join after the next registration, with keys.
+    /// Channels to join after the next registration, with keys: the configured ones, and every
+    /// channel joined since, until it is parted or kicked from.
     var rejoin: [(name: String, key: String?)] = []
+    /// Keys sent with a JOIN that has not been answered yet, by folded channel name.
+    private var pendingKeys: [String: String] = [:]
+    /// Channels /cycle is leaving to join again (folded names): their PART keeps the window.
+    var cycling: Set<String> = []
+    /// The away message to set again after a reconnect; nil when not away.
+    var awayMessage: String?
     let channelList = ChannelListState()
     /// NAMES output to print (only for /names the user ran).
     var printNames: Set<String> = []
@@ -65,6 +72,38 @@ final class ServerState {
     func isMe(_ nick: String) -> Bool { fold(nick) == fold(self.nick) }
 
     var isConnected: Bool { status == .connected }
+
+    // MARK: Channels to rejoin
+
+    func channelKey(_ name: String) -> String? {
+        rejoin.first { fold($0.name) == fold(name) }?.key
+    }
+
+    func setChannelKey(_ name: String, _ key: String?) {
+        guard let index = rejoin.firstIndex(where: { fold($0.name) == fold(name) }) else { return }
+        rejoin[index].key = key
+    }
+
+    /// Remembers the keys of a JOIN about to be sent, until the server answers it.
+    func noteJoinSent(_ message: IRCMessage) {
+        let names = (message.param(0) ?? "").split(separator: ",")
+        let keys = (message.param(1) ?? "").split(separator: ",").map(String.init)
+        for (index, name) in names.enumerated() {
+            pendingKeys[fold(String(name))] = index < keys.count ? keys[index] : nil
+        }
+    }
+
+    /// We joined a channel: rejoin it from now on, with the key that got us in.
+    func noteJoined(_ name: String) {
+        let key = pendingKeys.removeValue(forKey: fold(name))
+        if !rejoin.contains(where: { fold($0.name) == fold(name) }) { rejoin.append((name, key)) }
+        if let key { setChannelKey(name, key) }
+    }
+
+    /// We left a channel, or closed its window: don't rejoin it.
+    func forgetChannel(_ name: String) {
+        rejoin.removeAll { fold($0.name) == fold(name) }
+    }
 
     func channel(_ name: String) -> ChannelState? { channels[fold(name)] }
 

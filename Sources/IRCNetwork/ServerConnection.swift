@@ -3,6 +3,13 @@ import IRCProtocol
 import NIOCore
 import NIOPosix
 import NIOSSL
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif canImport(Musl)
+import Musl
+#endif
 
 /// Everything needed to reach and register with one server.
 public struct ConnectionSettings: Sendable, Equatable {
@@ -79,7 +86,8 @@ public final class ServerConnection: Sendable {
         Task { await worker.run(commandStream) }
     }
 
-    /// Connects, and keeps reconnecting with backoff until `disconnect` is called.
+    /// Connects, and keeps reconnecting with backoff until `disconnect` is called. While it
+    /// waits to reconnect, this tries again at once.
     public func connect() { commands.yield(.connect) }
 
     /// Sends QUIT (when connected), closes the connection and stops reconnecting.
@@ -110,6 +118,8 @@ actor ConnectionWorker {
     private var wantConnected = false
     private var loopTask: Task<Void, Never>?
     private var failures = 0
+    /// The wait before the next attempt; `connect` cancels it to try at once.
+    private var reconnectWait: Task<Void, Never>?
 
     // Per-connection state.
     private var channel: (any Channel)?
@@ -150,6 +160,11 @@ actor ConnectionWorker {
                         await task.value
                     } else {
                         wantConnected = true
+                        // Waiting to reconnect: try now, and start the backoff over.
+                        if let reconnectWait {
+                            failures = 0
+                            reconnectWait.cancel()
+                        }
                         continue
                     }
                 }
@@ -228,9 +243,11 @@ actor ConnectionWorker {
             }
             let delay = backoff()
             events.yield(.disconnected(reason: reason, reconnectIn: delay))
-            do {
-                try await Task.sleep(for: delay)
-            } catch {
+            let wait = Task<Void, Never> { try? await Task.sleep(for: delay) }
+            reconnectWait = wait
+            await withTaskCancellationHandler { await wait.value } onCancel: { wait.cancel() }
+            reconnectWait = nil
+            if Task.isCancelled {
                 events.yield(.disconnected(reason: "Reconnect cancelled", reconnectIn: nil))
                 break
             }
@@ -487,7 +504,9 @@ actor ConnectionWorker {
             return "Could not connect to \(error.host):\(error.port)"
         }
         if let error = error as? IOError {
-            return error.description
+            // NIO's own description has stray parentheses and names the system call. strerror
+            // returns a C string that is copied before anything else can run on this thread.
+            return unsafe String(cString: strerror(error.errnoCode))
         }
         if let error = error as? NIOSSLError {
             return "TLS error: \(error)"

@@ -221,10 +221,35 @@ func waitUntil(timeout: Duration = .seconds(5), _ condition: () async -> Bool) a
         connection.connect()
         let event = try await reader.next { if case .disconnected = $0 { return true } else { return false } }
         guard case .disconnected(let reason, let delay) = event else { return }
-        #expect(reason.contains("Could not connect") || reason.lowercased().contains("refused"))
+        #expect(reason.hasPrefix("Could not connect to ") && reason.hasSuffix(": Connection refused"))
         #expect(delay != nil)
         connection.disconnect()
         _ = try await reader.next { if case .disconnected(_, nil) = $0 { return true } else { return false } }
+    }
+
+    @Test func connectWhileWaitingTriesAtOnce() async throws {
+        let server = try await TestIRCServer.start()
+        let port = server.port
+        await server.stop()
+        try await Task.sleep(for: .milliseconds(100))
+
+        let connection = ServerConnection(settings: settings(port: port))
+        defer { connection.shutdown() }
+        let reader = EventReader.make(connection.events)
+        connection.connect()
+        // Let the backoff grow until ignoring /connect would be easy to tell apart.
+        var wait = Duration.zero
+        while wait < .seconds(3) {
+            let event = try await reader.next { if case .disconnected = $0 { return true } else { return false } }
+            guard case .disconnected(_, let delay?) = event else { return }
+            wait = delay
+        }
+        let start = ContinuousClock.now
+        connection.connect()
+        let event = try await reader.next { if case .disconnected = $0 { return true } else { return false } }
+        #expect(ContinuousClock.now - start < .seconds(2))
+        guard case .disconnected(_, let delay?) = event else { return }
+        #expect(delay < .seconds(3)) // Started over.
     }
 }
 

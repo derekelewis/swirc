@@ -202,9 +202,11 @@ extension Client {
         } else {
             printLastlog("Lastlog: the last \(shownMatches) of \(total) lines that match \(quoted)\(place)", in: output)
         }
-        for entry in shown {
+        for (position, entry) in shown.enumerated() {
             guard let index = entry else {
-                printLastlog("--", in: output)
+                // With the time of the line after it, so that it does not look like a day of its own.
+                let next = shown[(position + 1)...].lazy.compactMap { $0 }.first
+                printLastlog("--", in: output, time: next.map { lines[$0].time })
                 continue
             }
             let line = lines[index]
@@ -218,15 +220,15 @@ extension Client {
     }
 
     /// Adds an information line that belongs to /lastlog output: shown only in `window`.
-    func printLastlog(_ text: String, in window: Window) {
-        printWindowOnly(text, in: window, isLastlog: true)
+    func printLastlog(_ text: String, in window: Window, time: Date? = nil) {
+        printWindowOnly(text, in: window, isLastlog: true, time: time)
     }
 
     /// Adds an information line to `window` alone: not to a buffer, other windows or the logs.
-    func printWindowOnly(_ text: String, in window: Window, isLastlog: Bool = false) {
+    func printWindowOnly(_ text: String, in window: Window, isLastlog: Bool = false, time: Date? = nil) {
         lineSequence += 1
-        let now = environment.now()
-        let line = Line(seq: lineSequence, time: now, timestamp: timestamp(now), kind: .info, nick: nil, prefix: "",
+        let when = time ?? environment.now()
+        let line = Line(seq: lineSequence, time: when, timestamp: timestamp(when), kind: .info, nick: nil, prefix: "",
                         text: text, highlight: false, own: false, source: window.activeTarget ?? .status, label: "",
                         isLastlog: isLastlog, labelOverride: false)
         window.lines.append(line)
