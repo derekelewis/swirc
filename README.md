@@ -394,7 +394,7 @@ log files open and reopens one when it needs it again.
 
 A relay lets other front-ends, such as a web app, attach to the swirc you are running and share
 its servers, buffers, scrollback and read positions. The terminal stays as it is. Each
-`[[relay]]` table in the config is its own relay with its own socket and tokens:
+`[[relay]]` table in the config is its own relay with its own listeners and tokens:
 
 ```toml
 [[relay]]
@@ -406,16 +406,45 @@ sync_lines = 100     # lines per buffer a front-end gets when it attaches
 [[relay.tokens]]
 name = "web"
 token_command = "security find-generic-password -s swirc-relay-web -w"
+
+[[relay]]
+name = "lan"
+listen = ["192.168.1.10:9440"]
+tls_certificate = "~/.config/swirc/relay.crt"
+tls_key = "~/.config/swirc/relay.key"
+
+[[relay.tokens]]
+name = "ipad"
+token_env = "SWIRC_RELAY_IPAD"
+scope = "read"
 ```
 
-A token can also be `token = "..."` (at least 16 characters) or `token_env = "NAME"`. A relay
-with no `[[relay.tokens]]` gets a random token, saved readable only by you in
-`relay-<name>.token` next to `state.json`. The socket is readable only by you too.
+- **Listeners.** `socket` is a Unix socket readable only by you. `listen` takes TCP addresses
+  (`127.0.0.1:9440`, `[::1]:9440`). An address that is not loopback needs `tls_certificate`
+  and `tls_key` (PEM files); a loopback one may stay plain, which is what a local proxy such
+  as cloudflared needs.
+- **Tokens.** A token can be `token = "..."`, `token_env` or `token_command`, at least 16
+  characters from any of them. A relay with no `[[relay.tokens]]` gets a random token, saved
+  readable only by you in `relay-<name>.token` next to `state.json`. A token works only on its
+  relay.
+- **Scopes.** `full` (the default) can do everything you can at the terminal. `read` sees
+  everything and can mark buffers read, but cannot send. `notify` sees buffers and read
+  positions but no lines, for a push-notification service.
+- **Browsers.** A connection that sends an `Origin` header must come from a page listed in
+  `allowed_origins` (empty by default). Programs that are not browsers send none.
+- **Logins.** After 10 failed logins within a minute, a relay refuses every login until the
+  minute has passed. Logins and failures show in the status window. A relay keeps at most twice
+  `max_clients` plus 4 connections open (at least 12), counting ones that have not logged in
+  yet, and closes any more at once.
 
-Front-ends speak WebSocket on the socket: `GET /relay` with the subprotocol `swirc.v1`, then
-JSON messages, logging in with a token first. The status bar shows `[Relay: N]` while N
-front-ends are attached. Relay changes take effect when swirc restarts. The protocol is
-described at https://claude.ai/artifact/DYjndTDcyhvFRDqkdhuejz.
+Front-ends speak WebSocket: `GET /relay` with the subprotocol `swirc.v1`, then JSON messages,
+logging in with a token first. The status bar shows `[Relay: N]` while N front-ends are
+attached. `/reload` applies relay changes: relays start and stop, a relay whose listeners
+changed restarts, and front-ends whose token was removed or changed are disconnected. Every
+`/reload` also runs token commands and reads token files again, so a rotated secret takes
+effect at once, and tries again to start relays that failed to. If a running relay's tokens
+can no longer be read, it stops until they can. The protocol is described at
+https://claude.ai/artifact/DYjndTDcyhvFRDqkdhuejz.
 
 ## Layout of the code
 
@@ -426,7 +455,7 @@ described at https://claude.ai/artifact/DYjndTDcyhvFRDqkdhuejz.
 | `IRCNetwork` | SwiftNIO connections with TLS, reconnect, keepalive and flood control |
 | `TerminalUI` | raw mode, the cell grid and diff renderer, Unicode widths, key decoding, the line editor |
 | `RelayProtocol` | the shared state and events that front-ends see through a relay |
-| `RelayServer` | the relay: WebSocket listener, token login, JSON messages to and from front-ends |
+| `RelayServer` | the relay: WebSocket listeners on Unix sockets and TCP (with TLS), token login and scopes, JSON messages to and from front-ends |
 | `SwircCore` | config, servers, buffers, windows, commands, drawing, notify, logging and the relay's core |
 | `swirc` | the command-line entry point |
 | `IRCTestServer` | a small IRC server used by the tests |

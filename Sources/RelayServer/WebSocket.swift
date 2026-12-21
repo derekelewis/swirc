@@ -1,4 +1,5 @@
 import Foundation
+import NIOConcurrencyHelpers
 import NIOCore
 import NIOHTTP1
 import NIOWebSocket
@@ -337,11 +338,13 @@ final class RelayHTTPRejectHandler: ChannelInboundHandler, RemovableChannelHandl
     static let name = "relay-reject"
 
     private let timeout: TimeAmount
+    private let origins: NIOLockedValueBox<[String]>
     private var timer: Scheduled<Void>?
     private var responded = false
 
-    init(timeout: TimeAmount) {
+    init(timeout: TimeAmount, origins: NIOLockedValueBox<[String]>) {
         self.timeout = timeout
+        self.origins = origins
     }
 
     func handlerAdded(context: ChannelHandlerContext) {
@@ -358,10 +361,11 @@ final class RelayHTTPRejectHandler: ChannelInboundHandler, RemovableChannelHandl
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         guard case .head(let head) = unwrapInboundIn(data), !responded else { return }
         responded = true
-        let path = head.uri.split(separator: "?", maxSplits: 1).first.map(String.init) ?? head.uri
-        let (status, body): (HTTPResponseStatus, String) = path == RelayServer.path
-            ? (.badRequest, "swirc relay: connect with a WebSocket using the subprotocol \(RelayServer.subprotocol)\n")
-            : (.notFound, "swirc relay: not found\n")
+        // A request that reaches this handler was not upgraded, so there is always a reason.
+        let refusal = RelayServer.refusal(for: head, allowedOrigins: origins.withLockedValue { $0 })
+            ?? (.badRequest, "swirc relay: connect with a WebSocket using the subprotocol \(RelayServer.subprotocol)")
+        let status = refusal.status
+        let body = refusal.text + "\n"
         var headers = HTTPHeaders()
         headers.add(name: "Content-Type", value: "text/plain; charset=utf-8")
         headers.add(name: "Content-Length", value: String(body.utf8.count))

@@ -80,14 +80,14 @@ import Testing
             for value in protocols { headers.add(name: "Sec-WebSocket-Protocol", value: value) }
             return HTTPRequestHead(version: .http1_1, method: .GET, uri: uri, headers: headers)
         }
-        let accepted = RelayServer.upgradeHeaders(for: head("/relay", ["swirc.v1"]))
+        let accepted = RelayServer.upgradeHeaders(for: head("/relay", ["swirc.v1"]), allowedOrigins: [])
         #expect(accepted?["Sec-WebSocket-Protocol"] == ["swirc.v1"])
-        #expect(RelayServer.upgradeHeaders(for: head("/relay?client=web", ["swirc.v1"])) != nil)
-        #expect(RelayServer.upgradeHeaders(for: head("/relay", ["chat, swirc.v1"])) != nil)
-        #expect(RelayServer.upgradeHeaders(for: head("/relay", ["chat", "swirc.v1"])) != nil)
-        #expect(RelayServer.upgradeHeaders(for: head("/relay", [])) == nil)
-        #expect(RelayServer.upgradeHeaders(for: head("/relay", ["swirc.v2"])) == nil)
-        #expect(RelayServer.upgradeHeaders(for: head("/relay/", ["swirc.v1"])) == nil)
-        #expect(RelayServer.upgradeHeaders(for: head("/", ["swirc.v1"])) == nil)
+        #expect(RelayServer.upgradeHeaders(for: head("/relay?client=web", ["swirc.v1"]), allowedOrigins: []) != nil)
+        #expect(RelayServer.upgradeHeaders(for: head("/relay", ["chat, swirc.v1"]), allowedOrigins: []) != nil)
+        #expect(RelayServer.upgradeHeaders(for: head("/relay", ["chat", "swirc.v1"]), allowedOrigins: []) != nil)
+        #expect(RelayServer.upgradeHeaders(for: head("/relay", []), allowedOrigins: []) == nil)
+        #expect(RelayServer.upgradeHeaders(for: head("/relay", ["swirc.v2"]), allowedOrigins: []) == nil)
+        #expect(RelayServer.upgradeHeaders(for: head("/relay/", ["swirc.v1"]), allowedOrigins: []) == nil)
+        #expect(RelayServer.upgradeHeaders(for: head("/", ["swirc.v1"]), allowedOrigins: []) == nil)
     }
 }
