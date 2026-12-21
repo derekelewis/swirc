@@ -128,6 +128,7 @@ highlights_to_status = true
 enabled = true
 directory = "~/.local/share/swirc/logs"
 strip_formatting = true
+backfill_lines = 100        # lines read back from the logs when a channel or query opens (0: none)
 
 [ctcp]
 version = false             # true answers CTCP VERSION (it names swirc and your OS)
@@ -380,6 +381,13 @@ Control characters in messages are written as visible symbols (an escape is writ
 so reading a log with `cat`, `tail` or `grep` can't run escape sequences someone sent you.
 mIRC formatting codes are kept when `strip_formatting = false`.
 
+When a channel, query, server or the status window opens, swirc reads its last
+`backfill_lines` logged lines (100 by default) back into it, dimmed, so after a restart you
+see where things were. They count as read. A line read back keeps its time to the second, its
+nick and its text, but joins, parts, mode changes and other events all come back as plain info
+lines, and highlights are worked out again against your current nick and highlight words.
+`backfill_lines = 0` turns this off, and nothing is read back for a server with `log = false`.
+
 ## Floods
 
 A burst of private messages from many new nicks can't bury you in windows: after
@@ -439,7 +447,8 @@ scope = "read"
 
 Front-ends speak WebSocket: `GET /relay` with the subprotocol `swirc.v1`, then JSON messages,
 logging in with a token first. The status bar shows `[Relay: N]` while N front-ends are
-attached. Front-ends get nick lists, open queries and close channels and queries without
+attached. Front-ends page back through history past what swirc holds in memory: once a buffer's
+`scrollback_lines` run out, the pages go on into its log files. Front-ends get nick lists, open queries and close channels and queries without
 moving the terminal's focus, browse a server's `/LIST` with their own filter and order, and
 ask for tab completion as the terminal would complete. A front-end also says whether it is
 visible and which buffer it shows: swirc then skips every notification for a buffer you are

@@ -30,6 +30,18 @@ import Testing
         let plain = Wire.event(.line(line("x", own: true)), forms: .plain)
         #expect(plain == #"{"type":"line","line":{"id":41,"bid":3,"time":"2026-12-26T05:17:04.250Z","kind":"message","nick":"bob","prefix":"@","plain":"x","highlight":false,"own":true,"level":"none"}}"#)
 
+        // Replayed from the logs at startup: an id and a flag. Read from the logs by a history
+        // request: no id, and the source instead.
+        var replayed = line("old")
+        replayed.replayed = true
+        #expect(Wire.event(.line(replayed), forms: .text)
+                == #"{"type":"line","line":{"id":41,"bid":3,"time":"2026-12-26T05:17:04.250Z","kind":"message","nick":"bob","prefix":"@","text":"old","highlight":false,"own":false,"level":"messages","replayed":true}}"#)
+        var logged = line("older")
+        logged.id = nil
+        var json = JSONWriter()
+        Wire.write(logged, as: nil, forms: .text, to: &json)
+        #expect(json.output == #"{"source":"log","bid":3,"time":"2026-12-26T05:17:04.250Z","kind":"message","nick":"bob","prefix":"@","text":"older","highlight":false,"own":false,"level":"messages"}"#)
+
         let batch = Wire.lines(bid: 3, [line("a"), line("b")], gap: true, forms: .text)
         let parsed = JSONValue.parse(batch)
         #expect(parsed?["type"] == .string("lines"))

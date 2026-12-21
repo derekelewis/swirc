@@ -376,15 +376,22 @@ final class RelaySession {
     private func history(_ request: Request) throws(RelayRequestError) {
         guard let host = server.host else { throw RelayRequestError(code: "shutting_down", message: "swirc is quitting") }
         guard let bid = try request.int("bid") else { throw .badRequest("bid is required") }
-        let before = try request.int("before")
+        let before: RelayHistoryStart?
+        switch request.fields["before"] {
+        case nil, .null?: before = nil
+        case .int(let line)?: before = .line(line)
+        case .string(let cursor)? where cursor.utf8.count <= 64: before = .cursor(cursor)
+        default: throw .badRequest("before must be a line id or a cursor from an earlier page")
+        }
         let limit = try request.int("limit", in: 1...Self.maxHistoryLimit) ?? 100
-        guard let page = host.relayHistory(bid: bid, before: before, limit: limit) else { throw RelayRequestError.noSuchBuffer(bid) }
+        let page = try host.relayHistory(bid: bid, before: before, limit: limit).get()
         let forms = self.forms
         respond(request.id) { json in
             json.beginArray("lines")
             for line in page.lines { Wire.write(line, as: nil, forms: forms, to: &json) }
             json.endArray()
             json.bool("more", page.more)
+            json.string("cursor", ifPresent: page.cursor)
         }
     }
 

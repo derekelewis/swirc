@@ -164,6 +164,11 @@ enum LineLayout {
         var base = Style.plain
         if line.kind == .error { base = Style(foreground: .ansi(9)) }
         var body = Theme.styled(line.text, base: base)
+        if line.replayed {
+            // Read back from the logs when the window opened: grey, so the live lines stand out.
+            for i in prefix.indices { prefix[i].style = replayedStyle(prefix[i].style) }
+            for i in body.indices { body[i].style = replayedStyle(body[i].style) }
+        }
         if let matcher = line.matcher {
             let skip = line.timestamp.isEmpty ? 0 : line.timestamp.count + 1
             markMatches(matcher, prefix: &prefix, body: &body, skip: min(skip, prefix.count))
@@ -201,6 +206,13 @@ enum LineLayout {
                 }
             }
         }
+    }
+
+    static func replayedStyle(_ style: Style) -> Style {
+        var dimmed = style
+        dimmed.foreground = Theme.dim.foreground
+        dimmed.attributes.remove(.bold)
+        return dimmed
     }
 
     static func matchStyle(_ style: Style) -> Style {

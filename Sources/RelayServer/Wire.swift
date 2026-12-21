@@ -240,7 +240,11 @@ enum Wire {
 
     static func write(_ line: Relay.Line, as key: String?, forms: TextForms, to json: inout JSONWriter) {
         json.beginObject(key)
-        json.int("id", line.id)
+        if let id = line.id {
+            json.int("id", id)
+        } else {
+            json.string("source", "log")
+        }
         json.int("bid", line.bid)
         json.date("time", line.time)
         json.string("kind", line.kind.rawValue)
@@ -256,6 +260,7 @@ enum Wire {
         json.bool("highlight", line.highlight)
         json.bool("own", line.own)
         json.string("level", line.level.rawValue)
+        if line.replayed { json.bool("replayed", true) }
         json.endObject()
     }
 

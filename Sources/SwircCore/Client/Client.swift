@@ -304,7 +304,16 @@ public final class Client {
                             readSeq: lineSequence)
         nextBufferID += 1
         buffers[id] = buffer
+        // The newest logged lines come first, already read.
+        let replayed = replayLog(into: buffer)
         noteBufferChange(buffer)
+        if eventHub != nil {
+            for line in replayed { emit(.line(relayLine(line, bid: buffer.bid))) }
+        }
+        // A window that already shows the buffer gets them now; a new one is filled from it.
+        for window in windows(containing: id) {
+            for line in replayed { show(line, in: window) }
+        }
         ensureWindow(for: id)
         // Configured windows pick up matching buffers as they appear.
         for window in windows where window.activeTarget == nil && window.contains(id, displayName: name) && (id.acceptsMessages || id.isList) {
@@ -392,24 +401,27 @@ public final class Client {
         if let server = id.server, let state = servers[server], !state.config.log {
             // Logging is off for this server.
         } else {
-            logger?.write(line, buffer: id, name: buffer.name)
+            line.logPosition = logger?.write(line, buffer: id, name: buffer.name)
             reportLogErrors()
         }
 
         for window in windows(containing: id) {
-            window.lines.append(line)
-            if window.scrollOffset > 0 {
-                window.unseenWhileScrolled += 1
-                // Keep the view still while the user reads history.
-                let rows = LineLayout.rows(for: line, width: max(10, window.layoutWidth), labeled: window.isMerged,
-                                           casemapping: casemapping(for: id)).count
-                window.scrollOffset += rows
-            }
+            show(line, in: window)
             if !isVisible(window), level > window.activity {
                 window.activity = level
             }
         }
         requestRender()
+    }
+
+    /// Appends a line to a window, keeping the view still while the user reads history.
+    func show(_ line: Line, in window: Window) {
+        window.lines.append(line)
+        guard window.scrollOffset > 0 else { return }
+        window.unseenWhileScrolled += 1
+        let rows = LineLayout.rows(for: line, width: max(10, window.layoutWidth), labeled: window.isMerged,
+                                   casemapping: casemapping(for: line.source)).count
+        window.scrollOffset += rows
     }
 
     nonisolated static func defaultActivity(kind: LineKind, highlight: Bool, own: Bool) -> Activity {

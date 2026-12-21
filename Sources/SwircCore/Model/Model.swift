@@ -152,6 +152,11 @@ final class Line {
     /// Whether to show the source label, fixed when /lastlog copied the line from another
     /// window. Nil means the window decides.
     let labelOverride: Bool?
+    /// Read back from the logs when its buffer was made, so it is shown dimmed.
+    let replayed: Bool
+    /// Where the line is in its buffer's logs, so history can page on from it; nil when it
+    /// was not logged.
+    var logPosition: LogPosition?
 
     // Layout cache, keyed by width and whether the label is shown.
     var cachedWidth = -1
@@ -160,7 +165,7 @@ final class Line {
 
     init(seq: Int, time: Date, timestamp: String, kind: LineKind, nick: String?, prefix: String, text: String,
          highlight: Bool, own: Bool, source: BufferID, label: String, isLastlog: Bool = false,
-         matcher: TextMatcher? = nil, labelOverride: Bool? = nil, level: Activity = .none) {
+         matcher: TextMatcher? = nil, labelOverride: Bool? = nil, level: Activity = .none, replayed: Bool = false) {
         self.seq = seq
         self.time = time
         self.timestamp = timestamp
@@ -176,13 +181,14 @@ final class Line {
         self.matcher = matcher
         self.labelOverride = labelOverride
         self.level = level
+        self.replayed = replayed
     }
 
     /// A copy for /lastlog output that keeps the original's time and look.
     func lastlogCopy(matcher: TextMatcher?, labelOverride: Bool?) -> Line {
         Line(seq: seq, time: time, timestamp: timestamp, kind: kind, nick: nick, prefix: prefix, text: text,
              highlight: highlight, own: own, source: source, label: label, isLastlog: true, matcher: matcher,
-             labelOverride: labelOverride)
+             labelOverride: labelOverride, replayed: replayed)
     }
 }
 
@@ -197,7 +203,7 @@ final class Buffer {
     var droppedThroughSeq = 0
     /// The read marker: lines with a higher sequence number are unread. It only moves forward.
     var readSeq: Int
-    /// When the newest read line was sent, saved across restarts by buffer key.
+    /// When the newest read line was sent. Like the marker, it lasts only while swirc runs.
     var readTime: Date?
     /// Lines after the read marker, by level.
     var unread = Relay.Unread()

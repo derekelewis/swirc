@@ -184,7 +184,8 @@ extension Relay {
 
     public struct Line: Codable, Equatable, Sendable {
         /// swirc's global line sequence, rising across all buffers in arrival order. One run.
-        public var id: Int
+        /// Nil for a line a history request read from the log files (`"source":"log"`).
+        public var id: Int?
         public var bid: Int
         public var time: Date
         public var kind: LineKind
@@ -197,9 +198,11 @@ extension Relay {
         public var own: Bool
         /// The attention the line asks for; own lines are always `none`.
         public var level: Level
+        /// Read back from the logs when the buffer was made; front-ends show it dimmed.
+        public var replayed: Bool
 
-        public init(id: Int, bid: Int, time: Date, kind: LineKind, nick: String?, prefix: String?, text: String,
-                    highlight: Bool, own: Bool, level: Level) {
+        public init(id: Int?, bid: Int, time: Date, kind: LineKind, nick: String?, prefix: String?, text: String,
+                    highlight: Bool, own: Bool, level: Level, replayed: Bool = false) {
             self.id = id
             self.bid = bid
             self.time = time
@@ -210,6 +213,7 @@ extension Relay {
             self.highlight = highlight
             self.own = own
             self.level = level
+            self.replayed = replayed
         }
     }
 

@@ -13,7 +13,10 @@ final class LogWriter {
     /// even open a network connection. Past this, the least recently used file is closed; it is
     /// opened again if more lines come for it.
     let maxOpenFiles: Int
-    private var handles: [String: (handle: FileHandle, lastUsed: Date)] = [:]
+    /// Open files, with where the next line will go in each.
+    private var handles: [String: (handle: FileHandle, lastUsed: Date, offset: Int)] = [:]
+    /// Each buffer's folder, made once so that every line's `LogPosition` shares one string.
+    private var folders: [BufferID: String] = [:]
     private var lastSweep = Date()
     /// Files whose failure has been reported; cleared when a write to the file works again.
     private var failedPaths: Set<String> = []
@@ -30,19 +33,34 @@ final class LogWriter {
 
     /// The file a line for `buffer` on `date` goes to; nil for buffers that are not logged.
     func path(for buffer: BufferID, name: String, date: Date) -> String? {
-        let day = Client.formatTime(date, format: "%Y-%m-%d")
+        folder(for: buffer).map { "\($0)/\(Self.day(date)).log" }
+    }
+
+    /// The folder with `buffer`'s day files; nil for buffers that are not logged.
+    func folder(for buffer: BufferID) -> String? {
+        if let folder = folders[buffer] { return folder }
+        let folder: String
         switch buffer {
         case .status:
-            return "\(directory)/@status/\(day).log"
+            folder = "\(directory)/@status"
         case .server(let server):
-            return "\(directory)/\(Self.component(server))/@server/\(day).log"
+            folder = "\(directory)/\(Self.component(server))/@server"
         case .channel(let server, let channel):
-            return "\(directory)/\(Self.component(server))/\(Self.component(channel))/\(day).log"
+            folder = "\(directory)/\(Self.component(server))/\(Self.component(channel))"
         case .query(let server, let nick):
-            return "\(directory)/\(Self.component(server))/\(Self.component(nick))/\(day).log"
+            folder = "\(directory)/\(Self.component(server))/\(Self.component(nick))"
         case .channelList:
             return nil
         }
+        // Queries from a flood of nicks come and go; past this, start over.
+        if folders.count >= 4096 { folders.removeAll() }
+        folders[buffer] = folder
+        return folder
+    }
+
+    /// The day file a line from `date` goes to, without `.log`.
+    nonisolated static func day(_ date: Date) -> String {
+        Client.formatTime(date, format: "%Y-%m-%d")
     }
 
     /// A safe single path component: no separators, no leading dot, no control characters.
@@ -101,19 +119,27 @@ final class LogWriter {
         return String(out)
     }
 
-    func write(_ line: Line, buffer: BufferID, name: String) {
-        guard let path = path(for: buffer, name: name, date: line.time) else { return }
-        guard let handle = handle(for: path) else { return }
+    /// Appends a line to its day file. Returns where it went, so that history can page into
+    /// the logs from it; nil if it was not written.
+    @discardableResult
+    func write(_ line: Line, buffer: BufferID, name: String) -> LogPosition? {
+        guard let folder = folder(for: buffer) else { return nil }
+        let day = Self.day(line.time)
+        let path = "\(folder)/\(day).log"
+        guard let (handle, offset) = handle(for: path) else { return nil }
         let data = Data((format(line) + "\n").utf8)
+        defer { sweep() }
         do {
             try handle.write(contentsOf: data)
             failedPaths.remove(path)
+            handles[path]?.offset = offset + data.count
+            return LogPosition(folder: folder, day: day, offset: offset)
         } catch {
             fail(path, "Cannot write to log file \(path): \(error.localizedDescription)")
             try? handle.close()
             handles.removeValue(forKey: path)
+            return nil
         }
-        sweep()
     }
 
     /// The next failure to show the user, if any. Each file is reported once until it works again.
@@ -126,11 +152,12 @@ final class LogWriter {
         unreportedErrors.append(message + " (swirc keeps trying and won't repeat this message)")
     }
 
-    private func handle(for path: String) -> FileHandle? {
+    /// The open file for `path` and the offset the next line will have.
+    private func handle(for path: String) -> (FileHandle, Int)? {
         if var entry = handles[path] {
             entry.lastUsed = Date()
             handles[path] = entry
-            return entry.handle
+            return (entry.handle, entry.offset)
         }
         if handles.count >= maxOpenFiles, let oldest = handles.min(by: { $0.value.lastUsed < $1.value.lastUsed }) {
             try? oldest.value.handle.close()
@@ -144,9 +171,9 @@ final class LogWriter {
                 _ = fm.createFile(atPath: path, contents: nil, attributes: [.posixPermissions: 0o600])
             }
             let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
-            try handle.seekToEnd()
-            handles[path] = (handle, Date())
-            return handle
+            let end = Int(clamping: try handle.seekToEnd())
+            handles[path] = (handle, Date(), end)
+            return (handle, end)
         } catch {
             fail(path, "Cannot open log file \(path): \(error.localizedDescription)")
             return nil
