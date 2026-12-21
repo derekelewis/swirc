@@ -108,6 +108,8 @@ public struct LoggingConfig: Sendable, Equatable {
     public var enabled = true
     public var directory = "~/.local/share/swirc/logs"
     public var stripFormatting = true
+    /// Lines read back from the logs into each buffer when it is made (0: none).
+    public var backfillLines = 100
     public init() {}
 }
 
@@ -309,6 +311,7 @@ public struct Config: Sendable, Equatable {
             config.logging.enabled = try logging.bool("enabled") ?? true
             config.logging.directory = try logging.string("directory") ?? config.logging.directory
             config.logging.stripFormatting = try logging.bool("strip_formatting") ?? true
+            config.logging.backfillLines = try logging.int("backfill_lines", range: 0...100_000) ?? config.logging.backfillLines
             try logging.finish()
         }
         if let ctcp = try root.table("ctcp") {
@@ -580,6 +583,7 @@ public struct Config: Sendable, Equatable {
     [logging]
     enabled = true
     directory = "~/.local/share/swirc/logs"
+    backfill_lines = 100        # lines read back from the logs when a window opens (0: none)
 
     [ctcp]
     version = false             # true answers CTCP VERSION with swirc's version and your OS

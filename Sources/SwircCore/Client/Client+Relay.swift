@@ -21,19 +21,9 @@ extension Client: RelayHost {
         coreSnapshot(lines: lines, after: after)
     }
 
-    public func relayHistory(bid: Int, before: Int?, limit: Int) -> (lines: [Relay.Line], more: Bool)? {
-        guard let buffer = buffer(bid: bid) else { return nil }
-        let ring = buffer.lines
-        // Lines are in seq order, so the page ends at the last line older than `before`.
-        var end = ring.count
-        if let before {
-            while end > 0, ring[end - 1].seq >= before { end -= 1 }
-        }
-        let start = max(0, end - max(0, limit))
-        var page: [Relay.Line] = []
-        page.reserveCapacity(end - start)
-        for index in start..<end { page.append(relayLine(ring[index], bid: bid)) }
-        return (page, start > 0)
+    public func relayHistory(bid: Int, before: RelayHistoryStart?, limit: Int) -> Result<RelayHistoryPage, RelayRequestError> {
+        guard let buffer = buffer(bid: bid) else { return .failure(.noSuchBuffer(bid)) }
+        return history(of: buffer, before: before, limit: max(1, limit))
     }
 
     public func relayInput(bid: Int, text: String, literal: Bool, client: Int) -> RelayRequestError? {

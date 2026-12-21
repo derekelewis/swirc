@@ -18,9 +18,9 @@ public protocol RelayHost: AnyObject {
     /// The shared state, with at most `lines` lines per buffer, or only the lines after
     /// `after[bid]` for buffers the front-end already has.
     func relaySnapshot(lines: Int, after: [Int: Int]) -> Relay.Snapshot
-    /// Up to `limit` lines older than `before` (or the newest), oldest first, and whether the
-    /// buffer holds older ones. Nil when there is no such buffer.
-    func relayHistory(bid: Int, before: Int?, limit: Int) -> (lines: [Relay.Line], more: Bool)?
+    /// Up to `limit` lines older than `before` (or the newest), oldest first: from memory, then
+    /// from the log files once memory runs out.
+    func relayHistory(bid: Int, before: RelayHistoryStart?, limit: Int) -> Result<RelayHistoryPage, RelayRequestError>
     /// Runs text as if typed in a window whose target is `bid`.
     func relayInput(bid: Int, text: String, literal: Bool, client: Int) -> RelayRequestError?
     /// Moves a buffer's read marker forward to `line`.
@@ -46,6 +46,26 @@ public protocol RelayHost: AnyObject {
     func relayNote(_ text: String, error: Bool)
     /// The set of attached front-ends changed (for the status bar).
     func relayClientsChanged()
+}
+
+/// Where a `history` page ends: before a line id, or at a cursor from the previous page.
+public enum RelayHistoryStart: Sendable, Equatable {
+    case line(Int)
+    case cursor(String)
+}
+
+/// A `history` answer. Lines read from the logs have no id, so when the next page goes on in
+/// the logs, `cursor` says where; otherwise the next page starts before the oldest line's id.
+public struct RelayHistoryPage: Sendable, Equatable {
+    public var lines: [Relay.Line]
+    public var more: Bool
+    public var cursor: String?
+
+    public init(lines: [Relay.Line], more: Bool, cursor: String? = nil) {
+        self.lines = lines
+        self.more = more
+        self.cursor = cursor
+    }
 }
 
 /// A `list.query` request.

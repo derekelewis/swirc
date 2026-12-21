@@ -53,12 +53,17 @@ extension Client {
             changes.append("Display settings updated")
         }
 
-        if new.logging != old.logging {
+        var oldWriting = old.logging, newWriting = new.logging
+        oldWriting.backfillLines = 0
+        newWriting.backfillLines = 0
+        if newWriting != oldWriting {
             logger?.closeAll()
             logger = new.logging.enabled
                 ? LogWriter(directory: Config.expandPath(new.logging.directory), stripFormatting: new.logging.stripFormatting)
                 : nil
             changes.append(new.logging.enabled ? "Logging to \(new.logging.directory)" : "Logging is off")
+        } else if new.logging.backfillLines != old.logging.backfillLines {
+            changes.append("Windows opened from now on show the last \(new.logging.backfillLines) logged lines")
         }
 
         // Every time, even with the tables unchanged: token commands and files are read again,

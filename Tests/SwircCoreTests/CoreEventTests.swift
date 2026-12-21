@@ -48,9 +48,13 @@ struct EventReducer {
                 Issue.record("line for unknown buffer \(line.bid)")
                 return
             }
+            guard let id = line.id else {
+                Issue.record("a line event without an id")
+                return
+            }
             state.lines[line.bid, default: []].append(line)
-            state.buffers[i].lastLine = line.id
-            if line.id > state.buffers[i].read.line { state.buffers[i].unread.add(line.level) }
+            state.buffers[i].lastLine = id
+            if id > state.buffers[i].read.line { state.buffers[i].unread.add(line.level) }
         case .members(let bid, let members):
             state.members[bid] = members
         case .membersAdded(let bid, let members):

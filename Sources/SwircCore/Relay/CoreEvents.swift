@@ -327,7 +327,7 @@ extension Client {
     func relayLine(_ line: Line, bid: Int) -> Relay.Line {
         Relay.Line(id: line.seq, bid: bid, time: line.time, kind: line.kind.relayKind, nick: line.nick,
                    prefix: line.prefix.isEmpty ? nil : line.prefix, text: line.text, highlight: line.highlight,
-                   own: line.own, level: line.level.relayLevel)
+                   own: line.own, level: line.level.relayLevel, replayed: line.replayed)
     }
 
     func relayMember(_ member: Member) -> Relay.Member {

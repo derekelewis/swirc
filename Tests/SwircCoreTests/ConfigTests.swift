@@ -14,6 +14,14 @@ import Testing
         #expect(config.ctcp.version == false)
     }
 
+    @Test func backfillLines() throws {
+        #expect(Config().logging.backfillLines == 100)
+        #expect(try Config.parse(Config.sample).logging.backfillLines == 100)
+        #expect(try Config.parse("[logging]\nbackfill_lines = 0").logging.backfillLines == 0)
+        #expect(throws: ConfigError.self) { try Config.parse("[logging]\nbackfill_lines = -1") }
+        #expect(throws: ConfigError.self) { try Config.parse("[logging]\nbackfill_lines = 1000000") }
+    }
+
     @Test func ctcpVersionSetting() throws {
         #expect(Config().ctcp.version == false)
         #expect(try Config.parse("[ctcp]\nversion = true").ctcp.version)
