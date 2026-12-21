@@ -34,7 +34,10 @@ struct RelayTestClient: Sendable {
                     }
                 }
                 return channel.eventLoop.makeCompletedFuture {
+                    // The relay sends hello right after its 101 answer, often in the same read;
+                    // NIO's default drops bytes that follow the response.
                     try channel.pipeline.syncOperations.addHTTPClientHandlers(
+                        leftOverBytesStrategy: .forwardBytes,
                         withClientUpgrade: (upgraders: [upgrader], completionHandler: { _ in })
                     )
                     try channel.pipeline.syncOperations.addHandler(UpgradeFailureWatcher(promise: upgraded), name: "upgrade-watcher")
