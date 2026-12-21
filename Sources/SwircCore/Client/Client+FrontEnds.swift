@@ -25,7 +25,10 @@ final class CommandContext {
 /// Why input from a relay front-end was not run.
 enum InputRefusal: Equatable {
     case noSuchBuffer
+    /// The input would go out as more than `limit` IRC messages (long lines are split).
     case tooManyLines(limit: Int)
+    /// A command line longer than `limit` bytes.
+    case tooLong(limit: Int)
     /// The command changes what the terminal shows, so only the TUI can run it.
     case terminalOnly(command: String)
 
@@ -33,6 +36,7 @@ enum InputRefusal: Equatable {
         switch self {
         case .noSuchBuffer: return "no_such_buffer"
         case .tooManyLines: return "too_many_lines"
+        case .tooLong: return "too_long"
         case .terminalOnly: return "terminal_only"
         }
     }
@@ -40,7 +44,9 @@ enum InputRefusal: Equatable {
     var message: String {
         switch self {
         case .noSuchBuffer: return "That buffer is closed"
-        case .tooManyLines(let limit): return "At most \(limit) lines can be sent at once"
+        case .tooManyLines(let limit):
+            return "At most \(limit) messages can be sent at once; a long line counts once for each message it is split into"
+        case .tooLong(let limit): return "A command can be at most \(limit) bytes"
         case .terminalOnly(let command): return "/\(command) changes what the terminal shows, so it only works there"
         }
     }
@@ -60,8 +66,10 @@ extension Client {
     /// Commands that change what the terminal shows. Front-ends keep their own layout, so these
     /// refuse them.
     static let terminalOnlyCommands: Set<String> = ["window", "win", "w", "close", "wc", "clear", "lastlog"]
-    /// The most lines one relay input may send.
+    /// The most IRC messages one relay input may send, after long lines are split.
     static let frontEndInputLineLimit = 100
+    /// The longest command line a relay input may run.
+    static let frontEndCommandByteLimit = 4096
 
     /// True while a relay front-end's command runs.
     var isFrontEndCommand: Bool {
@@ -71,9 +79,11 @@ extension Client {
 
     /// Runs input from relay front-end `client` as if it was typed in a TUI window whose target
     /// is `target`: one line can be a command (aliases included), several lines are always sent
-    /// as messages, and `literal` sends even a line starting with / as a message. Replies go to
-    /// `target`, or to a server buffer for commands about another server. The TUI's focus,
-    /// panes and input line stay as they are.
+    /// as messages, and `literal` sends even a line starting with / as a message. Output goes to
+    /// `target`, or to a server buffer for commands about another server, and so do the
+    /// server's replies that arrive later (see `replyBuffer(for:)`). The TUI's focus, panes and
+    /// input line stay as they are. Input that would go out as more than
+    /// `frontEndInputLineLimit` messages is refused whole, as the TUI asks before such a paste.
     @discardableResult
     func runFrontEndInput(_ text: String, in target: BufferID, from client: Int, literal: Bool = false) -> InputRefusal? {
         guard buffers[target] != nil else { return .noSuchBuffer }
@@ -83,6 +93,12 @@ extension Client {
             .filter { !$0.isEmpty }
         guard lines.count <= Self.frontEndInputLineLimit else { return .tooManyLines(limit: Self.frontEndInputLineLimit) }
         guard !lines.isEmpty else { return nil }
+        let isCommand = lines.count == 1 && !literal && lines[0].hasPrefix("/") && !lines[0].hasPrefix("//")
+        if isCommand {
+            guard lines[0].utf8.count <= Self.frontEndCommandByteLimit else { return .tooLong(limit: Self.frontEndCommandByteLimit) }
+        } else if messageCount(of: lines, in: target) > Self.frontEndInputLineLimit {
+            return .tooManyLines(limit: Self.frontEndInputLineLimit)
+        }
         let context = CommandContext(origin: .frontEnd(client), target: target)
         let outer = commandContext
         commandContext = context
@@ -107,6 +123,23 @@ extension Client {
             for line in lines { say(line, to: target) }
         }
         return context.refusal
+    }
+
+    /// How many messages `lines` go out as in `target`, with long lines split as `say` does.
+    func messageCount(of lines: [String], in target: BufferID) -> Int {
+        guard let server = target.server.flatMap({ servers[$0] }), let name = buffers[target]?.name else { return lines.count }
+        let budget = server.messageBudget(target: name)
+        return lines.reduce(0) { count, line in
+            let text = line.hasPrefix("//") && lines.count == 1 ? String(line.dropFirst()) : line
+            return count + MessageSplitter.split(text, maxBytes: budget).count
+        }
+    }
+
+    /// Drops channels from the TUI's pending /join focus, so their JOIN leaves the focus alone.
+    func forgetPendingJoinFocus(_ server: ServerState, _ names: [String]) {
+        guard var pending = pendingJoinFocus, pending.server == server.name else { return }
+        for name in names { pending.channels.remove(server.fold(name)) }
+        pendingJoinFocus = pending.channels.isEmpty ? nil : pending
     }
 
     /// Refuses a command that only the terminal can run, when a front-end runs it. Returns

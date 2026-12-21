@@ -296,7 +296,8 @@ your terminal.
 swirc also remembers how far you have read in each channel and query. A window's lines count as
 read once it is on screen, scrolled to the bottom, while the terminal has focus (a terminal that
 sends no focus events always counts as focused). The activity list shows the windows with lines
-you have not read yet. Read positions are saved in `state.json` within 30 seconds and at quit.
+you have not read yet. Read positions are saved in `read-markers.json`, next to `state.json`, within
+30 seconds and at quit. Several swirc processes can share it: each save merges with what is there.
 
 ### Aliases
 

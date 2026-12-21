@@ -404,16 +404,55 @@ final class ChannelListState {
 
     func markDirty() { dirty = true }
 
+    /// A list being fetched in the background: replies collect here and replace `entries` when
+    /// the list ends, so the TUI browser keeps showing the old list and its position meanwhile.
+    private(set) var incoming: [ListEntry]?
+
     func reset() {
         entries.removeAll()
+        incoming = nil
         selected = 0
         scroll = 0
         dirty = true
     }
 
+    /// Starts a fetch that replaces the list only once it is complete.
+    func beginBackgroundFetch() {
+        incoming = []
+        receiving = true
+    }
+
+    /// The server started sending its list (RPL_LISTSTART).
+    func listStarted() {
+        if incoming != nil { incoming = [] } else { reset() }
+        receiving = true
+    }
+
+    /// The list is complete (RPL_LISTEND), or the connection ended.
+    func listEnded() {
+        if let incoming {
+            entries = incoming
+            self.incoming = nil
+        }
+        receiving = false
+        dirty = true
+    }
+
+    /// The connection ended: a background fetch is dropped, and a list shown as it arrived stays.
+    func cancelFetch() {
+        incoming = nil
+        receiving = false
+        dirty = true
+    }
+
     func add(name: String, users: Int, topic: String) {
         let plain = IRCFormatting.strip(topic)
-        entries.append(ListEntry(name: name, users: users, topic: topic, searchText: (name + " " + plain).lowercased()))
+        let entry = ListEntry(name: name, users: users, topic: topic, searchText: (name + " " + plain).lowercased())
+        if incoming != nil {
+            incoming?.append(entry)
+            return
+        }
+        entries.append(entry)
         dirty = true
     }
 

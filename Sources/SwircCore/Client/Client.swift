@@ -62,8 +62,12 @@ public final class Client {
     var lastInputTime: Date?
     /// Windows shown in a pane when activity was last brought up to date.
     var shownWindowIDs: Set<Int> = []
-    /// A pending save of read markers to state.json.
-    var stateSaveTask: Task<Void, Never>?
+    /// Read markers from earlier runs and this one, by buffer key.
+    var readMarkers: ReadMarkerStore
+    /// True while a line typed in the TUI runs.
+    var runningTerminalInput = false
+    /// A pending save of read markers.
+    var readMarkerSaveTask: Task<Void, Never>?
 
     var editor = LineEditor()
     var completion: CompletionState?
@@ -88,6 +92,9 @@ public final class Client {
         self.config = config
         self.environment = environment
         self.state = environment.statePath.map { PersistentState.load(path: $0) } ?? PersistentState()
+        self.readMarkers = environment.statePath.map {
+            ReadMarkerStore.load(path: ReadMarkerStore.path(nextTo: $0), now: environment.now())
+        } ?? ReadMarkerStore()
         if config.logging.enabled {
             logger = LogWriter(directory: Config.expandPath(config.logging.directory),
                                stripFormatting: config.logging.stripFormatting)
@@ -117,6 +124,9 @@ public final class Client {
         noteVisibleWindows()
         info(.status, "swirc \(swircVersion). Type /help for commands; Alt-1..9 switch windows; /quit exits.")
         for warning in config.warnings { error(.status, warning) }
+        if !readMarkers.writable, let statePath = environment.statePath {
+            error(.status, "\(ReadMarkerStore.path(nextTo: statePath)) could not be read, so read positions are not saved; move it away to start a new one")
+        }
         if config.servers.isEmpty {
             info(.status, "No servers configured. Use /connect irc.example.net to connect, or run swirc --sample-config for a config file template.")
         }
@@ -292,7 +302,7 @@ public final class Client {
         // Every line so far is older than the buffer, so its marker starts after them. The time
         // read up to comes from the last run, for lines replayed from the logs.
         let buffer = Buffer(id: id, bid: nextBufferID, name: name, capacity: config.ui.scrollbackLines,
-                            readSeq: lineSequence, readTime: state.readMarkers[id.description])
+                            readSeq: lineSequence, readTime: readMarkers.markers[id.description])
         nextBufferID += 1
         buffers[id] = buffer
         noteBufferChange(buffer)
@@ -446,24 +456,49 @@ public final class Client {
     // MARK: Context
 
     /// The buffer typed text goes to: the relay command's buffer, or the focused window's target.
+    /// Nil once a relay command's buffer is closed (by its own /part, say), so that later
+    /// output does not open it again.
     var currentTarget: BufferID? {
-        if let commandContext { return commandContext.target }
+        if let commandContext { return buffers[commandContext.target] != nil ? commandContext.target : nil }
         return focusedWindow.activeTarget
     }
 
     /// The server commands apply to: the relay command's, or the focused window's.
     var currentServer: ServerState? {
+        if let commandContext {
+            if let name = commandContext.target.server, let state = servers[name] { return state }
+            return serverOrder.first.flatMap { servers[$0] }
+        }
         if let server = currentTarget?.server, let state = servers[server] { return state }
-        if commandContext != nil { return serverOrder.first.flatMap { servers[$0] } }
         if let name = focusedWindow.server, let state = servers[name] { return state }
         for id in focusedWindow.buffers { if let s = id.server, let state = servers[s] { return state } }
         return serverOrder.first.flatMap { servers[$0] }
     }
 
-    /// Where replies to commands (WHOIS, errors) go for `server`.
+    /// How long replies to a relay front-end's command keep going to its buffer.
+    static let frontEndReplyWindow: TimeInterval = 60
+
+    /// Where replies to commands (WHOIS, errors) go for `server`: the buffer the command came
+    /// from. Replies arrive after the command has run, so a relay front-end's buffer is
+    /// remembered per server until the TUI sends a command there.
     func replyBuffer(for server: ServerState) -> BufferID {
+        if commandContext == nil, let replies = server.frontEndReplies {
+            if replies.until > environment.now(), buffers[replies.target] != nil { return replies.target }
+            server.frontEndReplies = nil
+        }
         if let target = currentTarget, target.server == server.name { return target }
         return .server(server.name)
+    }
+
+    /// Notes who sent a command to `server`, for `replyBuffer(for:)`.
+    func noteCommandSent(to server: ServerState) {
+        if isFrontEndCommand, let context = commandContext {
+            let target = context.target.server == server.name && buffers[context.target] != nil
+                ? context.target : BufferID.server(server.name)
+            server.frontEndReplies = (target, environment.now().addingTimeInterval(Self.frontEndReplyWindow))
+        } else if runningTerminalInput {
+            server.frontEndReplies = nil
+        }
     }
 
     // MARK: Connections
@@ -530,6 +565,7 @@ public final class Client {
             error(replyBuffer(for: server), "Not connected to \(server.name)")
             return
         }
+        noteCommandSent(to: server)
         connection.send(message)
     }
 }

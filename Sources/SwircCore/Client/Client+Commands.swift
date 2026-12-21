@@ -66,6 +66,8 @@ extension Client {
 
     /// Handles a submitted input line: a command, or text for the current window.
     func submit(_ line: String) {
+        runningTerminalInput = true
+        defer { runningTerminalInput = false }
         if case .channelList? = currentTarget, !line.hasPrefix("/") {
             joinSelectedListEntry()
             return
@@ -229,7 +231,9 @@ extension Client {
                 return
             }
             // The TUI's focus follows its own /join, never a front-end's.
-            if !isFrontEndCommand {
+            if isFrontEndCommand {
+                forgetPendingJoinFocus(server, names)
+            } else {
                 pendingJoinFocus = (server.name, Set(names.map { server.fold($0) }))
             }
             for (i, n) in names.enumerated() where i < keys.count {
@@ -251,6 +255,7 @@ extension Client {
             send(server, reason.isEmpty ? IRCMessage("PART", channel) : IRCMessage("PART", channel, reason))
         case "cycle":
             guard let (server, channel) = needChannel(words.first) else { return }
+            if isFrontEndCommand { forgetPendingJoinFocus(server, [channel]) }
             let key = server.channel(channel)?.key
             send(server, IRCMessage("PART", channel, "Cycling"))
             send(server, key.map { IRCMessage("JOIN", channel, $0) } ?? IRCMessage("JOIN", channel))
@@ -571,8 +576,16 @@ extension Client {
         query.filter = filter.joined(separator: " ")
         let fetch = !cached || list.entries.isEmpty
         if isFrontEndCommand {
-            // Front-ends browse the list with their own queries; the TUI's browser stays as it is.
-            if fetch { fetchChannelList(server, minUsers: query.minUsers) }
+            // Front-ends filter the list with their own queries, so they fetch all of it, and
+            // the TUI's browser keeps its filter and position. A fetch already running is enough.
+            if list.receiving {
+                info(outputBuffer, "The channel list of \(server.name) is on its way")
+                return
+            }
+            if fetch {
+                server.channelList.beginBackgroundFetch()
+                send(server, IRCMessage("LIST"))
+            }
             info(outputBuffer, fetch ? "Getting the channel list of \(server.name)"
                                      : "The channel list of \(server.name) has \(list.entries.count) channels")
             return

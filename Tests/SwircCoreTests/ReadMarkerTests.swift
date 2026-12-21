@@ -13,7 +13,10 @@ import TerminalUI
     func joinedClient(statePath: String? = nil) throws -> (Client, ServerState) {
         let (client, _) = makeClient(port: 1, channels: [])
         client.environment.statePath = statePath
-        if let statePath { client.state = PersistentState.load(path: statePath) }
+        if let statePath {
+            client.state = PersistentState.load(path: statePath)
+            client.readMarkers = ReadMarkerStore.load(path: ReadMarkerStore.path(nextTo: statePath), now: Date())
+        }
         client.start(autoconnect: false)
         let server = try #require(client.servers["test"])
         server.status = .connected
@@ -114,39 +117,115 @@ import TerminalUI
         #expect(buffer.unread == Relay.Unread())
     }
 
-    @Test func markersAreSavedAndRestoredByKey() throws {
+    func temporaryStatePath() -> (path: String, directory: URL) {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("swirc-markers-\(UUID().uuidString)")
+        return (directory.appendingPathComponent("state.json").path, directory)
+    }
+
+    @Test func markersAreSavedAndRestoredByKey() throws {
+        let (path, directory) = temporaryStatePath()
         defer { try? FileManager.default.removeItem(at: directory) }
-        let path = directory.appendingPathComponent("state.json").path
+        let markerPath = ReadMarkerStore.path(nextTo: path)
         let (client, server) = try joinedClient(statePath: path)
         client.focus(client.statusWindow)
-        feed(client, server, ["@time=2026-12-21T05:57:04.512Z :bob!b@h PRIVMSG #a :hello"])
+        feed(client, server, ["@time=2020-12-21T05:57:04.512Z :bob!b@h PRIVMSG #a :hello"])
         let time = try #require(client.buffers[a]?.lines.last?.time)
         client.markRead(a, upTo: client.lineSequence)
-        #expect(client.stateSaveTask != nil, "the save waits")
-        #expect(!FileManager.default.fileExists(atPath: path))
+        #expect(client.readMarkerSaveTask != nil, "the save waits")
+        #expect(!FileManager.default.fileExists(atPath: markerPath))
         client.saveReadMarkersNow()
-        #expect(client.stateSaveTask == nil)
-        #expect(PersistentState.load(path: path).readMarkers["channel:test/#a"] == time)
+        #expect(client.readMarkerSaveTask == nil)
+        let saved = try #require(ReadMarkerStore.load(path: markerPath, now: Date()).markers["channel:test/#a"])
+        #expect(abs(saved.timeIntervalSince(time)) < 0.001)
+        // Read markers never go into state.json.
+        #expect(!FileManager.default.fileExists(atPath: path))
 
         let (restarted, _) = try joinedClient(statePath: path)
-        #expect(restarted.buffers[a]?.readTime == time)
+        #expect(abs(try #require(restarted.buffers[a]?.readTime).timeIntervalSince(time)) < 0.001)
         #expect(restarted.buffers[b]?.readTime == nil)
     }
 
     @Test func savedMarkersAreCapped() {
-        var state = PersistentState()
-        for i in 0..<10 { state.readMarkers["query:test/n\(i)"] = Date(timeIntervalSince1970: Double(i)) }
-        state.trimReadMarkers(to: 3)
-        #expect(state.readMarkers.keys.sorted() == ["query:test/n7", "query:test/n8", "query:test/n9"])
+        var store = ReadMarkerStore()
+        for i in 0..<10 { store.markers["query:test/n\(i)"] = Date(timeIntervalSince1970: Double(i)) }
+        store.trim(to: 3)
+        #expect(store.markers.keys.sorted() == ["query:test/n7", "query:test/n8", "query:test/n9"])
     }
 
-    /// A state file from before read markers still loads, keeping everything else.
-    @Test func oldStateFilesLoad() throws {
-        let json = #"{"ignores":["spam"],"notifyAdded":["alice"]}"#
-        let state = try JSONDecoder().decode(PersistentState.self, from: Data(json.utf8))
-        #expect(state.ignores == ["spam"])
-        #expect(state.readMarkers.isEmpty)
+    /// Saving read markers on its own never rewrites state.json, which another swirc process
+    /// may have changed with /ignore, /notify or /alias.
+    @Test func markerSavesLeaveTheStateFileAlone() throws {
+        let (path, directory) = temporaryStatePath()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let (client, server) = try joinedClient(statePath: path)
+        let other = Data(#"{"ignores":["spam"],"aliases":{"hi":"/say hi"}}"#.utf8)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try other.write(to: URL(fileURLWithPath: path))
+        client.focus(client.statusWindow)
+        feed(client, server, [":bob!b@h PRIVMSG #a :hello"])
+        client.markRead(a, upTo: client.lineSequence)
+        client.saveReadMarkersNow()
+        #expect(FileManager.default.contents(atPath: path) == other)
+        #expect(FileManager.default.fileExists(atPath: ReadMarkerStore.path(nextTo: path)))
+    }
+
+    /// Two swirc processes merge their markers; the newer time wins for a buffer both have.
+    @Test func markersFromTwoProcessesMerge() throws {
+        let (path, directory) = temporaryStatePath()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let markerPath = ReadMarkerStore.path(nextTo: path)
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+        var first = ReadMarkerStore()
+        first.markers = ["channel:a/#x": Date(timeIntervalSince1970: 100), "channel:a/#both": Date(timeIntervalSince1970: 300)]
+        var second = ReadMarkerStore()
+        second.markers = ["channel:b/#y": Date(timeIntervalSince1970: 200), "channel:a/#both": Date(timeIntervalSince1970: 250)]
+        first.save(path: markerPath, limit: 100, now: now)
+        second.save(path: markerPath, limit: 100, now: now)
+        let merged = ReadMarkerStore.load(path: markerPath, now: now).markers
+        #expect(merged.mapValues(\.timeIntervalSince1970) == ["channel:a/#x": 100, "channel:b/#y": 200, "channel:a/#both": 300])
+    }
+
+    /// A marker file swirc cannot read (from a newer version, or edited by hand) is left as it
+    /// is, and saying so once is enough. Entries it cannot read are skipped, and times in the
+    /// future come back to now.
+    @Test func unreadableMarkerFilesAreKept() throws {
+        let (path, directory) = temporaryStatePath()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let markerPath = ReadMarkerStore.path(nextTo: path)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let unreadable = Data("[1, 2, 3]".utf8)
+        try unreadable.write(to: URL(fileURLWithPath: markerPath))
+        let (client, server) = try joinedClient(statePath: path)
+        #expect(!client.readMarkers.writable)
+        #expect(client.lines(.status).contains { $0.text.contains("read-markers.json could not be read") })
+        client.focus(client.statusWindow)
+        feed(client, server, [":bob!b@h PRIVMSG #a :hello"])
+        client.markRead(a, upTo: client.lineSequence)
+        client.saveReadMarkersNow()
+        #expect(FileManager.default.contents(atPath: markerPath) == unreadable)
+
+        let now = Date(timeIntervalSince1970: 2_000_000_000)
+        try Data(#"{"channel:a/#ok": 100, "channel:a/#text": "2026-12-21", "channel:a/#future": 9e15}"#.utf8)
+            .write(to: URL(fileURLWithPath: markerPath))
+        let store = ReadMarkerStore.load(path: markerPath, now: now)
+        #expect(store.writable)
+        #expect(store.markers == ["channel:a/#ok": Date(timeIntervalSince1970: 100), "channel:a/#future": now])
+    }
+
+    /// Line times come from the server and can run ahead of the clock. A future-dated line
+    /// must not hold the saved marker in place once later lines are read.
+    @Test func futureLineTimesDoNotPinTheMarker() throws {
+        let (client, server) = try joinedClient()
+        client.focus(client.statusWindow)
+        feed(client, server, ["@time=2999-01-01T00:00:00.000Z :bob!b@h PRIVMSG #a :from the future"])
+        client.markRead(a, upTo: client.lineSequence)
+        let pinned = try #require(client.buffers[a]?.readTime)
+        #expect(pinned <= Date())
+        feed(client, server, ["@time=2020-06-01T12:00:00.000Z :bob!b@h PRIVMSG #a :from a slow clock"])
+        let later = try #require(client.buffers[a]?.lines.last?.time)
+        client.markRead(a, upTo: client.lineSequence)
+        #expect(client.buffers[a]?.readTime == later)
+        #expect(client.readMarkers.markers["channel:test/#a"] == later)
     }
 
     /// Desktop notifications skip a buffer the user is reading in a front-end.

@@ -134,7 +134,6 @@ extension Client {
     }
 
     func saveState() {
-        state.trimReadMarkers(to: Self.savedReadMarkerLimit)
         if let path = environment.statePath { state.save(path: path) }
     }
 

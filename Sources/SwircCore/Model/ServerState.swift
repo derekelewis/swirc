@@ -50,6 +50,9 @@ final class ServerState {
     /// True while messages from new nicks are held in the server window.
     var holdingNewQueries = false
     var userRequestedDisconnect = false
+    /// Where replies go after a relay front-end's command was sent here (WHOIS output, error
+    /// numerics), until the TUI sends a command here or the time passes.
+    var frontEndReplies: (target: BufferID, until: Date)?
 
     init(config: ServerConfig, nick: String) {
         self.name = config.name
@@ -79,8 +82,7 @@ final class ServerState {
     }
 }
 
-/// Things saved between runs that are changed with commands (`/notify add`, `/ignore`, `/alias`),
-/// and read markers.
+/// Things saved between runs that are changed with commands (`/notify add`, `/ignore`, `/alias`).
 struct PersistentState: Codable, Equatable {
     var notifyAdded: [String] = []
     var notifyRemoved: [String] = []
@@ -89,9 +91,6 @@ struct PersistentState: Codable, Equatable {
     var aliases: [String: String] = [:]
     /// Config file aliases removed with /unalias.
     var aliasesRemoved: [String] = []
-    /// When the newest line read in each buffer was sent, by buffer key (`channel:libera/#swift`).
-    /// Line numbers restart with each run, so markers are kept by time.
-    var readMarkers: [String: Date] = [:]
 
     static var defaultPath: String {
         let env = ProcessInfo.processInfo.environment
@@ -127,6 +126,5 @@ extension PersistentState {
         ignores = try container.decodeIfPresent([String].self, forKey: .ignores) ?? []
         aliases = try container.decodeIfPresent([String: String].self, forKey: .aliases) ?? [:]
         aliasesRemoved = try container.decodeIfPresent([String].self, forKey: .aliasesRemoved) ?? []
-        readMarkers = try container.decodeIfPresent([String: Date].self, forKey: .readMarkers) ?? [:]
     }
 }

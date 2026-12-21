@@ -30,11 +30,79 @@ import TerminalUI
         #expect(await eventually { client.buffers[c] != nil })
         #expect(client.focusedWindow === client.statusWindow)
 
-        // The same from the TUI moves its focus when the JOIN arrives.
+        // The same from the TUI moves its focus when the JOIN arrives, once.
         client.type("/join #d")
         let d = BufferID.channel(server: "test", name: "#d")
         #expect(await eventually { client.buffers[d] != nil })
         #expect(client.focusedWindow.activeTarget == d)
+        #expect(client.pendingJoinFocus == nil)
+    }
+
+    /// A TUI /join whose JOIN never came (a ban, +i) must not pull the focus when a front-end
+    /// joins that channel later.
+    @Test func aStaleTUIJoinDoesNotFollowAFrontEnd() async throws {
+        let server = try await TestIRCServer.start()
+        defer { await server.stop() }
+        let client = await started(server)
+        defer { await client.shutdown() }
+        client.focus(client.statusWindow)
+        client.pendingJoinFocus = ("test", ["#x", "#y"])
+        #expect(client.runFrontEndInput("/join #x", in: a, from: web) == nil)
+        let x = BufferID.channel(server: "test", name: "#x")
+        #expect(await eventually { client.buffers[x] != nil })
+        #expect(client.focusedWindow === client.statusWindow)
+        #expect(client.pendingJoinFocus?.channels == ["#y"])
+    }
+
+    /// Replies that arrive after a front-end's command (WHOIS, errors) go to its buffer, not
+    /// to the window the TUI has focused, until the TUI sends a command to that server.
+    @Test func serverRepliesFollowTheFrontEnd() async throws {
+        let server = try await TestIRCServer.start()
+        defer { await server.stop() }
+        let client = await started(server)
+        defer { await client.shutdown() }
+        client.focus(try #require(client.windows(containing: a).first))
+        #expect(client.runFrontEndInput("/whois nobody", in: b, from: web) == nil)
+        #expect(await eventually { client.lines(b).contains { $0.text.contains("No such nick") } })
+        #expect(!client.lines(a).contains { $0.text.contains("No such nick") })
+
+        client.type("/whois ghost")
+        #expect(await eventually { client.lines(a).contains { $0.text.contains("ghost") && $0.text.contains("No such nick") } })
+        #expect(!client.lines(b).contains { $0.text.contains("ghost") })
+    }
+
+    /// Once a front-end's /part closes its query, later commands of the same input do not
+    /// open it again.
+    @Test func aClosedQueryStaysClosed() async throws {
+        let server = try await TestIRCServer.start()
+        defer { await server.stop() }
+        let client = await started(server)
+        defer { await client.shutdown() }
+        #expect(client.runFrontEndInput("/query bob", in: a, from: web) == nil)
+        let query = BufferID.query(server: "test", nick: "bob")
+        let windows = client.windows.count
+        client.runCommandLine("/alias bye /part; /echo closed")
+        #expect(client.runFrontEndInput("/bye", in: query, from: web) == nil)
+        #expect(client.buffers[query] == nil)
+        #expect(client.windows.count <= windows, "no window opened for it again")
+        #expect(client.lines(.server("test")).contains { $0.text == "closed" })
+    }
+
+    /// The limit counts messages after long lines are split, and commands have a length cap.
+    @Test func floodsAreRefusedWhole() async throws {
+        let server = try await TestIRCServer.start()
+        defer { await server.stop() }
+        let client = await started(server)
+        defer { await client.shutdown() }
+        let sent = client.lines(a).count
+        let blob = String(repeating: "x", count: 100_000)
+        #expect(client.runFrontEndInput(blob, in: a, from: web) == .tooManyLines(limit: 100))
+        #expect(client.runFrontEndInput("first\n" + blob, in: a, from: web) == .tooManyLines(limit: 100))
+        #expect(client.runFrontEndInput("/say " + blob, in: a, from: web) == .tooLong(limit: 4096))
+        #expect(client.lines(a).count == sent)
+        // A few long lines are fine.
+        #expect(client.runFrontEndInput(String(repeating: "y", count: 2000), in: a, from: web) == nil)
+        #expect(client.lines(a).count > sent)
     }
 
     @Test func textAndRepliesGoToTheNamedBuffer() async throws {
@@ -116,11 +184,21 @@ import TerminalUI
         #expect(client.buffers[query] == nil)
         #expect(client.focusedWindow === windowA)
 
+        // A front-end's /list fetches the whole list (it filters for itself) and leaves the
+        // TUI browser's filter and position alone; the new list replaces the old one whole.
         let list = client.servers["test"]!.channelList
-        list.filter = "tui filter"
+        list.add(name: "#old1", users: 9, topic: "")
+        list.add(name: "#old2", users: 8, topic: "")
+        list.add(name: "#old3", users: 7, topic: "")
+        list.filter = ""
+        list.selected = 1
         #expect(client.runFrontEndInput("/list -min 5 web", in: a, from: web) == nil)
+        #expect(list.receiving)
+        #expect(list.entries.count == 3, "the old list stays until the new one is complete")
         #expect(await received(server, "LIST"))
-        #expect(list.filter == "tui filter")
+        #expect(await eventually { !list.receiving })
+        #expect(list.entries.map(\.name).sorted() == ["#a", "#b"])
+        #expect(list.selected == 1)
         #expect(list.minUsers == 0)
         #expect(client.buffers[.channelList(server: "test")] == nil)
         #expect(client.focusedWindow === windowA)
