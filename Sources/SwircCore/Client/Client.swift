@@ -62,12 +62,8 @@ public final class Client {
     var lastInputTime: Date?
     /// Windows shown in a pane when activity was last brought up to date.
     var shownWindowIDs: Set<Int> = []
-    /// Read markers from earlier runs and this one, by buffer key.
-    var readMarkers: ReadMarkerStore
     /// True while a line typed in the TUI runs.
     var runningTerminalInput = false
-    /// A pending save of read markers.
-    var readMarkerSaveTask: Task<Void, Never>?
 
     var editor = LineEditor()
     var completion: CompletionState?
@@ -92,9 +88,6 @@ public final class Client {
         self.config = config
         self.environment = environment
         self.state = environment.statePath.map { PersistentState.load(path: $0) } ?? PersistentState()
-        self.readMarkers = environment.statePath.map {
-            ReadMarkerStore.load(path: ReadMarkerStore.path(nextTo: $0), now: environment.now())
-        } ?? ReadMarkerStore()
         if config.logging.enabled {
             logger = LogWriter(directory: Config.expandPath(config.logging.directory),
                                stripFormatting: config.logging.stripFormatting)
@@ -124,9 +117,6 @@ public final class Client {
         noteVisibleWindows()
         info(.status, "swirc \(swircVersion). Type /help for commands; Alt-1..9 switch windows; /quit exits.")
         for warning in config.warnings { error(.status, warning) }
-        if !readMarkers.writable, let statePath = environment.statePath {
-            error(.status, "\(ReadMarkerStore.path(nextTo: statePath)) could not be read, so read positions are not saved; move it away to start a new one")
-        }
         if config.servers.isEmpty {
             info(.status, "No servers configured. Use /connect irc.example.net to connect, or run swirc --sample-config for a config file template.")
         }
@@ -181,7 +171,6 @@ public final class Client {
             server.connection?.shutdown()
         }
         logger?.closeAll()
-        saveReadMarkersNow()
     }
 
     // MARK: Windows
@@ -299,10 +288,9 @@ public final class Client {
     @discardableResult
     func ensureBuffer(_ id: BufferID, name: String) -> Buffer {
         if let buffer = buffers[id] { return buffer }
-        // Every line so far is older than the buffer, so its marker starts after them. The time
-        // read up to comes from the last run, for lines replayed from the logs.
+        // Every line so far is older than the buffer, so its marker starts after them.
         let buffer = Buffer(id: id, bid: nextBufferID, name: name, capacity: config.ui.scrollbackLines,
-                            readSeq: lineSequence, readTime: readMarkers.markers[id.description])
+                            readSeq: lineSequence)
         nextBufferID += 1
         buffers[id] = buffer
         noteBufferChange(buffer)
