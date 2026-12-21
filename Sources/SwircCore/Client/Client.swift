@@ -325,14 +325,16 @@ public final class Client {
 
     func removeBuffer(_ id: BufferID) {
         if let removed = buffers.removeValue(forKey: id) { noteBufferClosed(removed.bid) }
+        var emptied: [Window] = []
         for window in windows {
+            let showed = window.buffers.contains(id)
             window.buffers.removeAll { $0 == id }
             if window.activeTarget == id { window.activeTarget = windowTargets(window).first }
+            if showed, !window.isStatus, window.patterns.isEmpty, window.buffers.isEmpty { emptied.append(window) }
         }
-        // Automatic windows that showed only this buffer close with it.
-        for window in windows where !window.isStatus && window.patterns.isEmpty && window.buffers.isEmpty {
-            closeWindow(window)
-        }
+        // Automatic windows that showed only this buffer close with it. A window made with
+        // /window new and not filled yet stays.
+        for window in emptied { closeWindow(window) }
     }
 
     /// Renames a buffer in place (a query whose nick changed).

@@ -770,7 +770,14 @@ extension Client {
     func closeAutoWindowsClaimed(by claimer: Window) {
         for w in windows where w !== claimer && !w.isStatus && w.patterns.isEmpty && w.buffers.count == 1 {
             let id = w.buffers[0]
-            if claimer.contains(id, displayName: buffers[id]?.name ?? "") { closeWindow(w) }
+            guard claimer.contains(id, displayName: buffers[id]?.name ?? "") else { continue }
+            // A pane that showed the buffer (a front-end merged it) goes on showing it, in the
+            // window that claimed it, with typed text still going to it.
+            if !isVisible(claimer), let pane = panes.firstIndex(where: { $0.windowID == w.id }) {
+                panes[pane].windowID = claimer.id
+                claimer.activeTarget = id
+            }
+            closeWindow(w)
         }
     }
 
