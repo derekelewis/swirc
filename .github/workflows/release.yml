@@ -217,7 +217,11 @@ jobs:
       - name: Check the binary
         run: |
           binary="dist/$NAME/swirc"
-          lipo "$binary" -verify_arch arm64 x86_64
+          archs="$(lipo -archs "$binary" | xargs -n1 | sort | xargs)"
+          if [ "$archs" != "arm64 x86_64" ]; then
+            echo "::error::swirc is built for '$archs', not arm64 and x86_64"
+            exit 1
+          fi
           codesign --verify --strict --all-architectures "$binary"
           otool -arch all -L "$binary"
           if otool -arch all -L "$binary" | grep '^[[:space:]]' | grep -vE '^[[:space:]]+(/usr/lib/|/System/Library/)'; then
