@@ -26,19 +26,20 @@ DCC, scripting and inline media are intentionally left out.
 
 ## Installing
 
-On macOS 26 or later, install with Homebrew:
+With [Homebrew](https://brew.sh), on macOS 26 or later or on Linux:
 
 ```sh
 brew install derekelewis/swirc/swirc
 ```
 
-That builds the latest release from source through the
-[derekelewis/homebrew-swirc](https://github.com/derekelewis/homebrew-swirc) tap. To build it
-yourself, see below.
+That adds the [derekelewis/homebrew-swirc](https://github.com/derekelewis/homebrew-swirc) tap
+and installs the latest release, and `brew upgrade` picks up new ones. On macOS it builds swirc
+from source, which takes about a minute. On Linux it installs the prebuilt binary described
+below, on x86_64 or arm64.
 
-On Linux, download a prebuilt binary from the
-[latest release](https://github.com/derekelewis/swirc/releases/latest). The binaries are
-statically linked, so they run on any x86_64 or aarch64 distribution with nothing else
+On Linux without Homebrew, download that binary from the
+[latest release](https://github.com/derekelewis/swirc/releases/latest) yourself. The binaries
+are statically linked, so they run on any x86_64 or aarch64 distribution with nothing else
 installed:
 
 ```sh
