@@ -7,7 +7,7 @@ import TerminalUI
 struct Swirc: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "swirc",
-        abstract: "A terminal IRC client.",
+        abstract: "A minimalistic, modern ircII-style IRC client.",
         discussion: """
         Reads its configuration from $XDG_CONFIG_HOME/swirc/config.toml (~/.config/swirc/config.toml).
         Run `swirc --sample-config > ~/.config/swirc/config.toml` to start one.

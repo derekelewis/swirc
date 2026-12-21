@@ -1,7 +1,8 @@
 # swirc
 
-A terminal IRC client written in Swift, for macOS and Linux. It draws its own full-screen
-interface with ANSI escape sequences (no curses) and talks to servers with SwiftNIO.
+A minimalistic, modern, Swift-based ircII-style IRC client for the terminal on macOS and Linux,
+with few third-party dependencies. It draws its own full-screen interface with ANSI escape
+sequences (no curses) and talks to servers with SwiftNIO.
 
 - Several servers at once, each with its own nick, user name and real name, falling back to
   global defaults.
