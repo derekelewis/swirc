@@ -1,0 +1,43 @@
+# Dependabot keeps swirc's Swift packages and GitHub Actions current, one grouped pull request
+# per ecosystem per week. CI builds and tests each one on macOS and Linux.
+#
+# Version updates wait 7 days after a release is published (`cooldown`), so a hijacked or
+# broken release has time to be caught and pulled before it reaches swirc. Security updates
+# ignore both the cooldown and the weekly schedule: Dependabot opens them as soon as an advisory
+# names a version swirc uses. That needs Dependabot alerts and Dependabot security updates
+# turned on under Settings > Advanced Security.
+#
+# Not tracked here, bump by hand: the Swift toolchain (swift:6.4.4-noble in ci.yml and
+# linux-release.yml, Xcode 27.3 in ci.yml) and the Static Linux SDK pinned in linux-release.yml.
+
+version: 2
+
+updates:
+  # Package.swift and Package.resolved: swift-nio, swift-nio-ssl (which carries BoringSSL) and
+  # swift-argument-parser.
+  - package-ecosystem: swift
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      swift-packages:
+        patterns:
+          - "*"
+
+  # The actions used by the workflows in .github/workflows. Each one is pinned to a full commit
+  # SHA with its version in a trailing comment (`@<sha> # v6.1.0`), so a moved or hijacked tag
+  # can't change what runs; Dependabot rewrites both the SHA and the comment. Pin any new action
+  # the same way, with a SHA from the action's own repository. GitHub raises no Dependabot
+  # alerts for SHA-pinned actions, so fixes to these arrive as ordinary weekly updates.
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 7
+    groups:
+      github-actions:
+        patterns:
+          - "*"
