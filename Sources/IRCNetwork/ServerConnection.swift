@@ -269,8 +269,10 @@ actor ConnectionWorker {
             }
 
         guard wantConnected, !Task.isCancelled else {
-            asyncChannel.channel.close(promise: nil)
+            // Disconnected while connecting. executeThenClose finishes the writer; dropping
+            // it unfinished is a precondition failure in NIO, which crashed swirc.
             closeReason = "Disconnected"
+            try? await asyncChannel.executeThenClose { _, _ in }
             return
         }
 
