@@ -1,4 +1,5 @@
 import Foundation
+import RelayProtocol
 import IRCProtocol
 
 /// Who a command runs for. The TUI runs commands without a context, so its focused window
@@ -54,6 +55,8 @@ enum InputRefusal: Equatable {
 
 /// What a relay front-end reports about the user there.
 struct FrontEndPresence: Equatable {
+    /// The name the front-end gave when it logged in.
+    var name: String?
     /// The front-end is on screen (a visible browser tab, a foreground app).
     var visible: Bool
     /// The buffer it shows, if any.
@@ -174,14 +177,37 @@ extension Client {
     // MARK: Presence
 
     /// Records what relay front-end `client` says the user is doing there.
-    func updatePresence(of client: Int, visible: Bool, focused: BufferID?, lastInputAgo: Duration?) {
+    func updatePresence(of client: Int, name: String? = nil, visible: Bool, focused: BufferID?, lastInputAgo: Duration?) {
         let lastInput = lastInputAgo.map { environment.now().addingTimeInterval(-Double($0.components.seconds)) }
-        frontEndPresence[client] = FrontEndPresence(visible: visible, focused: focused, lastInput: lastInput)
+        frontEndPresence[client] = FrontEndPresence(name: name, visible: visible, focused: focused, lastInput: lastInput)
+        requestRender()
     }
 
     /// Forgets a front-end that went away.
     func removePresence(of client: Int) {
-        frontEndPresence.removeValue(forKey: client)
+        guard frontEndPresence.removeValue(forKey: client) != nil else { return }
+        requestRender()
+    }
+
+    /// Whether the user is looking at swirc anywhere: the terminal has focus or a front-end
+    /// is visible.
+    var userIsPresent: Bool {
+        terminalFocused || frontEndPresence.values.contains { $0.visible }
+    }
+
+    /// Presence as front-ends see it.
+    func relayPresence() -> Relay.Presence {
+        let now = environment.now()
+        func ago(_ date: Date?) -> Int? { date.map { max(0, Int(now.timeIntervalSince($0))) } }
+        let clients = frontEndPresence.keys.sorted().compactMap { id -> Relay.Presence.FrontEnd? in
+            guard let presence = frontEndPresence[id] else { return nil }
+            return Relay.Presence.FrontEnd(clientId: id, name: presence.name, visible: presence.visible,
+                                           focused: presence.focused.flatMap { buffers[$0]?.bid },
+                                           lastInputAgo: ago(presence.lastInput))
+        }
+        return Relay.Presence(present: userIsPresent,
+                              tui: Relay.Presence.Terminal(focused: terminalFocused, lastInputAgo: ago(lastInputTime)),
+                              clients: clients)
     }
 
     /// Whether a visible front-end shows buffer `id`.

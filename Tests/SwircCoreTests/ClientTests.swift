@@ -436,6 +436,8 @@ extension Client {
         bob.send("JOIN #big,#other")
         #expect(await eventually { client.servers["test"]?.channel("#big")?.members["bob"] != nil })
         bob.send("TOPIC #other :Other things")
+        // bob's TOPIC and our LIST come on different connections; the topic must be set first.
+        #expect(await received(server, "TOPIC #other :Other things"))
 
         client.type("/list")
         let list = try #require(client.servers["test"]?.channelList)

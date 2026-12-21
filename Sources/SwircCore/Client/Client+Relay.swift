@@ -49,6 +49,92 @@ extension Client: RelayHost {
         return nil
     }
 
+    public func relayMembers(bid: Int) -> Result<[Relay.Member], RelayRequestError> {
+        guard let buffer = buffer(bid: bid) else { return .failure(.noSuchBuffer(bid)) }
+        guard buffer.id.isChannel else { return .failure(.badRequest("Buffer \(bid) is not a channel")) }
+        return .success(relayMembers(of: buffer))
+    }
+
+    public func relayOpenQuery(server serverName: String, nick: String) -> Result<Int, RelayRequestError> {
+        guard let server = servers[serverName] else { return .failure(.badRequest("No server \(serverName)")) }
+        let limit = server.isupport.nickLength.map { max($0, 32) } ?? 64
+        guard !nick.isEmpty, nick.count <= limit,
+              !nick.contains(where: { $0.isWhitespace || $0 == "," || $0 == "*" || $0 == "?" || $0 == "!" || $0 == "@" }),
+              !server.isupport.isChannel(nick),
+              !nick.unicodeScalars.contains(where: { $0.value < 0x20 || $0.value == 0x7F }) else {
+            return .failure(.badRequest("Not a nick: \(nick)"))
+        }
+        let id = queryID(server, nick)
+        let buffer = ensureBuffer(id, name: nick)
+        requestRender()
+        return .success(buffer.bid)
+    }
+
+    public func relayCloseBuffer(bid: Int) -> RelayRequestError? {
+        guard let buffer = buffer(bid: bid) else { return .noSuchBuffer(bid) }
+        switch buffer.id {
+        case .status:
+            return .badRequest("The status buffer cannot be closed")
+        case .server:
+            return .badRequest("A server buffer cannot be closed; use /disconnect")
+        default:
+            closeBuffer(buffer.id)
+            return nil
+        }
+    }
+
+    public func relayListQuery(_ query: RelayListQuery) -> Result<RelayListPage, RelayRequestError> {
+        guard let server = servers[query.server] else { return .failure(.badRequest("No server \(query.server)")) }
+        let list = server.channelList
+        let sort: ChannelListState.Sort = query.sort == .name ? .name : .users
+        let matches = list.indices(matching: ListQuery(filter: query.filter, minUsers: query.minUsers,
+                                                       maxUsers: query.maxUsers, sort: sort))
+        let start = min(max(0, query.offset), matches.count)
+        let end = min(matches.count, start + max(0, query.limit))
+        let entries = matches[start..<end].map { index in
+            let entry = list.entries[index]
+            return Relay.ListEntry(name: entry.name, users: entry.users, topic: entry.topic)
+        }
+        return .success(RelayListPage(total: matches.count, entries: entries, receiving: list.receiving))
+    }
+
+    public func relayComplete(bid: Int, text: String, cursor: Int) -> Result<RelayCompletion, RelayRequestError> {
+        guard let buffer = buffer(bid: bid) else { return .failure(.noSuchBuffer(bid)) }
+        let utf16 = text.utf16
+        guard cursor >= 0, cursor <= utf16.count,
+              let cursorIndex = utf16.index(utf16.startIndex, offsetBy: cursor, limitedBy: utf16.endIndex),
+              let end = cursorIndex.samePosition(in: text) else {
+            return .failure(.badRequest("cursor is not at a character boundary"))
+        }
+        // The word that ends at the cursor, as the terminal's input line finds it.
+        var start = end
+        while start > text.startIndex {
+            let before = text.index(before: start)
+            if text[before].isWhitespace { break }
+            start = before
+        }
+        let word = String(text[start..<end])
+        let atStart = start == text.startIndex
+        let server = buffer.id.server.flatMap { servers[$0] } ?? serverOrder.first.flatMap { servers[$0] }
+        let candidates = completionCandidates(for: word, atStart: atStart, line: text, target: buffer.id, server: server)
+        let suffix = completionSuffix(for: word, atStart: atStart, candidates: candidates, server: server)
+        return .success(RelayCompletion(start: utf16.distance(from: utf16.startIndex, to: start.samePosition(in: utf16) ?? utf16.startIndex),
+                                        end: cursor, candidates: candidates.map { $0 + suffix }))
+    }
+
+    public func relayPresence(client: Int, name: String?, visible: Bool, focused: Int?, lastInputAgo: Int?) -> RelayRequestError? {
+        // A front-end can still name a buffer that just closed (its bufferClosed event was on
+        // the way): it then shows no buffer, and the rest of the report still counts.
+        let focusedID = focused.flatMap { buffer(bid: $0)?.id }
+        updatePresence(of: client, name: name, visible: visible, focused: focusedID,
+                       lastInputAgo: lastInputAgo.map { .seconds(max(0, $0)) })
+        return nil
+    }
+
+    public func relayClientLeft(_ client: Int) {
+        removePresence(of: client)
+    }
+
     public func relayNote(_ text: String, error isError: Bool) {
         if isError { error(.status, text) } else { info(.status, text) }
         requestRender()

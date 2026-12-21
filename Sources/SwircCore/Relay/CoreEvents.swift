@@ -31,6 +31,8 @@ final class CoreEventHub {
     fileprivate var buffers: [Int: Relay.Buffer] = [:]
     fileprivate var members: [Int: SentMembers] = [:]
     fileprivate var lists: [String: ListProgress] = [:]
+    /// Presence as last sent, without input times.
+    fileprivate var presence: Relay.Presence?
     fileprivate var flushScheduled = false
 }
 
@@ -80,6 +82,7 @@ extension Client {
             if let sent = currentMembers(of: buffer) { hub.members[buffer.bid] = sent }
         }
         for server in servers.values { hub.lists[server.name] = listProgress(server) }
+        hub.presence = relayPresence().withoutTimes
     }
 
     // MARK: Flushing
@@ -129,6 +132,17 @@ extension Client {
                 emit(.listProgress(server: name, progress))
             }
         }
+        notePresenceChange()
+    }
+
+    /// Tells observers where the user is looking, if that changed. Input times alone do not
+    /// count as a change; they go out with the next event.
+    func notePresenceChange() {
+        guard let hub = eventHub else { return }
+        let presence = relayPresence()
+        guard hub.presence != presence.withoutTimes else { return }
+        hub.presence = presence.withoutTimes
+        emit(.presence(presence))
     }
 
     /// Tells observers about a server if it changed.
@@ -251,7 +265,8 @@ extension Client {
             lines: lines,
             members: members,
             lists: lists,
-            gaps: gaps
+            gaps: gaps,
+            presence: relayPresence()
         )
     }
 

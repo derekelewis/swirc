@@ -25,10 +25,78 @@ public protocol RelayHost: AnyObject {
     func relayInput(bid: Int, text: String, literal: Bool, client: Int) -> RelayRequestError?
     /// Moves a buffer's read marker forward to `line`.
     func relayMarkRead(bid: Int, line: Int) -> RelayRequestError?
+    /// A channel's members, for a front-end that synced without them.
+    func relayMembers(bid: Int) -> Result<[Relay.Member], RelayRequestError>
+    /// Opens a query with `nick` on `server` without moving the terminal's focus; returns its bid.
+    func relayOpenQuery(server: String, nick: String) -> Result<Int, RelayRequestError>
+    /// Parts a channel or closes a query.
+    func relayCloseBuffer(bid: Int) -> RelayRequestError?
+    /// A page of a server's channel list, filtered and sorted without touching the terminal's
+    /// /LIST browser.
+    func relayListQuery(_ query: RelayListQuery) -> Result<RelayListPage, RelayRequestError>
+    /// Tab completion for `text` with the cursor at `cursor` (UTF-16 offset), as the terminal
+    /// would complete it in a window whose target is `bid`.
+    func relayComplete(bid: Int, text: String, cursor: Int) -> Result<RelayCompletion, RelayRequestError>
+    /// Records what front-end `client` says about the user there. A `focused` bid swirc no
+    /// longer knows counts as no buffer.
+    func relayPresence(client: Int, name: String?, visible: Bool, focused: Int?, lastInputAgo: Int?) -> RelayRequestError?
+    /// Front-end `client` went away.
+    func relayClientLeft(_ client: Int)
     /// Shows a relay message in the status window.
     func relayNote(_ text: String, error: Bool)
     /// The set of attached front-ends changed (for the status bar).
     func relayClientsChanged()
+}
+
+/// A `list.query` request.
+public struct RelayListQuery: Sendable, Equatable {
+    public enum Sort: String, Sendable { case users, name }
+    public var server: String
+    public var filter: String
+    public var minUsers: Int
+    public var maxUsers: Int?
+    public var sort: Sort
+    public var offset: Int
+    public var limit: Int
+
+    public init(server: String, filter: String = "", minUsers: Int = 0, maxUsers: Int? = nil, sort: Sort = .users,
+                offset: Int = 0, limit: Int = 100) {
+        self.server = server
+        self.filter = filter
+        self.minUsers = minUsers
+        self.maxUsers = maxUsers
+        self.sort = sort
+        self.offset = offset
+        self.limit = limit
+    }
+}
+
+/// The answer to `list.query`: how many channels match, one page of them, and whether more
+/// of the list is still arriving.
+public struct RelayListPage: Sendable, Equatable {
+    public var total: Int
+    public var entries: [Relay.ListEntry]
+    public var receiving: Bool
+
+    public init(total: Int, entries: [Relay.ListEntry], receiving: Bool) {
+        self.total = total
+        self.entries = entries
+        self.receiving = receiving
+    }
+}
+
+/// The answer to `complete`: replace UTF-16 offsets `start..<end` of the text with one of
+/// `candidates`, each with any space or suffix already added.
+public struct RelayCompletion: Sendable, Equatable {
+    public var start: Int
+    public var end: Int
+    public var candidates: [String]
+
+    public init(start: Int, end: Int, candidates: [String]) {
+        self.start = start
+        self.end = end
+        self.candidates = candidates
+    }
 }
 
 /// A request that failed, sent back to the front-end as `{"code": …, "message": …}`.
@@ -45,7 +113,7 @@ public struct RelayRequestError: Error, Equatable, Sendable {
         RelayRequestError(code: "no_such_buffer", message: "No buffer \(bid)")
     }
 
-    static func badRequest(_ message: String) -> RelayRequestError {
+    public static func badRequest(_ message: String) -> RelayRequestError {
         RelayRequestError(code: "bad_request", message: message)
     }
 }

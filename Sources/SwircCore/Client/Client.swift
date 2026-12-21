@@ -90,6 +90,8 @@ public final class Client {
     var pendingJoinHere: [BufferID: Int] = [:]
     /// When the latest desktop notifications went out, for `notify.desktop_per_minute`.
     var recentNotifications: [Date] = []
+    /// Notification events sent to front-ends in the last minute.
+    var recentRelayNotifications: [Date] = []
 
     public init(config: Config, environment: ClientEnvironment = ClientEnvironment()) {
         self.config = config

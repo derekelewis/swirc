@@ -53,11 +53,40 @@ import Testing
                 == #"{"type":"windows","windows":[{"wid":2,"number":2,"name":"chat","status":false,"buffers":[3,4],"patterns":["libera/#*"],"target":3}]}"#)
     }
 
-    /// Nick lists and /LIST progress arrive in a later phase; until then they are not sent.
-    @Test func laterEventsAreNotSentYet() {
-        #expect(Wire.event(.members(bid: 3, []), forms: .text) == nil)
-        #expect(Wire.event(.membersRemoved(bid: 3, nicks: ["bob"]), forms: .text) == nil)
-        #expect(Wire.event(.listProgress(server: "libera", Relay.ListProgress(count: 10, receiving: true)), forms: .text) == nil)
+    @Test func nickListsAndChannelLists() {
+        let alice = Relay.Member(nick: "alice", prefixes: "@+", user: "al", host: "example.org", account: "alice", away: false)
+        let bob = Relay.Member(nick: "bob", prefixes: "", user: nil, host: nil, account: nil, away: true)
+        #expect(Wire.event(.members(bid: 12, [alice, bob]), forms: .text)
+                == #"{"type":"members","bid":12,"members":[{"nick":"alice","prefixes":"@+","user":"al","host":"example.org","account":"alice","away":false},{"nick":"bob","prefixes":"","away":true}]}"#)
+        #expect(Wire.event(.membersAdded(bid: 12, [bob]), forms: .text)
+                == #"{"type":"member","bid":12,"op":"add","members":[{"nick":"bob","prefixes":"","away":true}]}"#)
+        #expect(Wire.event(.membersChanged(bid: 12, [alice]), forms: .text)
+                == #"{"type":"member","bid":12,"op":"change","members":[{"nick":"alice","prefixes":"@+","user":"al","host":"example.org","account":"alice","away":false}]}"#)
+        #expect(Wire.event(.membersRemoved(bid: 12, nicks: ["bob", "carol"]), forms: .text)
+                == #"{"type":"member","bid":12,"op":"remove","nicks":["bob","carol"]}"#)
+        #expect(Wire.event(.listProgress(server: "libera", Relay.ListProgress(count: 48210, receiving: true)), forms: .text)
+                == #"{"type":"list.progress","server":"libera","count":48210,"receiving":true}"#)
+    }
+
+    @Test func presenceAndNotifications() {
+        let presence = Relay.Presence(present: true, tui: .init(focused: false, lastInputAgo: 1840),
+                                      clients: [.init(clientId: 7, name: "swirc-web", visible: true, focused: 12, lastInputAgo: 4),
+                                                .init(clientId: 8, name: nil, visible: false, focused: nil, lastInputAgo: nil)])
+        #expect(Wire.event(.presence(presence), forms: .text)
+                == #"{"type":"presence","present":true,"tui":{"focused":false,"lastInputAgo":1840},"clients":[{"clientId":7,"name":"swirc-web","visible":true,"focused":12,"lastInputAgo":4},{"clientId":8,"visible":false}]}"#)
+        let highlight = Relay.Notification(reason: .highlight, line: 40233, bid: 12, key: "channel:libera/#swift",
+                                           title: "alice in #swift", body: "hi derek", present: false)
+        #expect(Wire.event(.notification(highlight), forms: .text)
+                == #"{"type":"notification","line":40233,"bid":12,"key":"channel:libera/#swift","reason":"highlight","title":"alice in #swift","body":"hi derek","present":false}"#)
+        let away = Relay.Presence(present: true, tui: .init(focused: true, lastInputAgo: 600), clients: [])
+        let tmux = Relay.Notification(reason: .highlight, line: 40234, bid: 12, key: "channel:libera/#swift",
+                                      title: "alice in #swift", body: "still there?", present: true, presence: away)
+        #expect(Wire.event(.notification(tmux), forms: .text)
+                == #"{"type":"notification","line":40234,"bid":12,"key":"channel:libera/#swift","reason":"highlight","title":"alice in #swift","body":"still there?","present":true,"presence":{"present":true,"tui":{"focused":true,"lastInputAgo":600},"clients":[]}}"#)
+        let online = Relay.Notification(reason: .notify, server: "libera", nick: "alice", title: "alice is online",
+                                        body: "on libera", present: false)
+        #expect(Wire.event(.notification(online), forms: .text)
+                == #"{"type":"notification","reason":"notify","server":"libera","nick":"alice","title":"alice is online","body":"on libera","present":false}"#)
     }
 
     @Test func textFormNames() {

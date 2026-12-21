@@ -75,6 +75,10 @@ struct EventReducer {
             }
         case .listProgress(let server, let progress):
             state.lists[server] = progress
+        case .presence(let presence):
+            state.presence = presence
+        case .notification:
+            break
         }
     }
 }

@@ -324,6 +324,7 @@ extension Client {
         let activity: Activity? = (isPrivate && !own) ? .highlight : nil
         addLine(destination, kind: kind, nick: source.nick, prefix: prefix, text: body, time: time,
                 highlight: highlight, own: own, activity: activity, bufferName: bufferName)
+        let lineID = lineSequence
 
         if highlight || (isPrivate && !own && !isNotice) {
             let where_ = toChannel ? (server.channel(target)?.name ?? target) : "private message"
@@ -333,7 +334,7 @@ extension Client {
             }
             attention(for: destination,
                       title: toChannel ? "\(source.nick) in \(where_)" : "\(source.nick) (\(server.name))",
-                      body: IRCFormatting.strip(body))
+                      body: IRCFormatting.strip(body), reason: highlight ? .highlight : .private, line: lineID)
         }
     }
 
@@ -468,7 +469,7 @@ extension Client {
             channel.invalidateSort()
             addLine(id, kind: .kick, text: "You were kicked from \(channel.name) by \u{02}\(source.nick)\u{02}\(reason)",
                     time: time, activity: .highlight)
-            attention(for: id, title: "Kicked from \(channel.name)", body: "by \(source.nick)")
+            attention(for: id, title: "Kicked from \(channel.name)", body: "by \(source.nick)", line: lineSequence)
         } else {
             channel.members.removeValue(forKey: server.fold(victim))
             channel.invalidateSort()

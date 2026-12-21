@@ -438,14 +438,7 @@ extension Client {
         let atStart = range.lowerBound == 0
         let candidates = completionCandidates(for: word, atStart: atStart)
         guard !candidates.isEmpty else { return }
-        let suffix: String
-        if word.hasPrefix("/") && atStart {
-            suffix = " "
-        } else if atStart, let first = candidates.first, !(currentServer?.isupport.isChannel(first) ?? false) {
-            suffix = config.ui.completionSuffix
-        } else {
-            suffix = " "
-        }
+        let suffix = completionSuffix(for: word, atStart: atStart, candidates: candidates, server: currentServer)
         var state = CompletionState(candidates: candidates, index: forward ? 0 : candidates.count - 1, range: range,
                                     suffix: suffix, textAfter: "")
         apply(&state)
@@ -459,18 +452,34 @@ extension Client {
         state.textAfter = editor.text
     }
 
+    /// What goes after a completed word: the nick suffix (": ") for a nick at the start of
+    /// the line, otherwise a space.
+    func completionSuffix(for word: String, atStart: Bool, candidates: [String], server: ServerState?) -> String {
+        if word.hasPrefix("/") && atStart { return " " }
+        if atStart, let first = candidates.first, !(server?.isupport.isChannel(first) ?? false) {
+            return config.ui.completionSuffix
+        }
+        return " "
+    }
+
+    /// Candidates for `word` in the terminal's input line.
     func completionCandidates(for word: String, atStart: Bool) -> [String] {
+        completionCandidates(for: word, atStart: atStart, line: editor.text, target: currentTarget, server: currentServer)
+    }
+
+    /// Candidates for `word` in input line `line`, typed in a window whose target is `target`.
+    func completionCandidates(for word: String, atStart: Bool, line: String, target: BufferID?,
+                              server: ServerState?) -> [String] {
         guard !word.isEmpty else { return [] }
         if atStart, word.hasPrefix("/") {
             let prefix = word.dropFirst().lowercased()
             let names = Set(Self.commandNames).union(aliases.keys).sorted()
             return names.filter { $0.hasPrefix(prefix) }.map { "/" + $0 }
         }
-        let server = currentServer
-        let firstWord = editor.text.split(separator: " ").first.map { $0.lowercased() } ?? ""
+        let firstWord = line.split(separator: " ").first.map { $0.lowercased() } ?? ""
 
         // Alias names after /unalias and /alias.
-        if firstWord == "/unalias" || (firstWord == "/alias" && editor.text.split(separator: " ").count <= 2) {
+        if firstWord == "/unalias" || (firstWord == "/alias" && line.split(separator: " ").count <= 2) {
             let prefix = word.lowercased().hasPrefix("-") ? String(word.lowercased().dropFirst()) : word.lowercased()
             let dash = word.hasPrefix("-") ? "-" : ""
             return aliases.keys.filter { $0.hasPrefix(prefix) }.sorted().map { dash + $0 }
@@ -494,7 +503,7 @@ extension Client {
         if firstWord == "/window" || firstWord == "/win" || firstWord == "/w" {
             let options = ["new", "close", "add", "remove", "name", "list", "goto", "move", "show", "hide", "only",
                            "next", "prev", "nicklist", "target"]
-            if editor.text.split(separator: " ").count <= 2 && !word.contains(":") {
+            if line.split(separator: " ").count <= 2 && !word.contains(":") {
                 let matches = options.filter { $0.hasPrefix(word.lowercased()) }
                 if !matches.isEmpty { return matches }
             }
@@ -519,9 +528,9 @@ extension Client {
         }
 
         var nicks: [String] = []
-        switch currentTarget {
+        switch target {
         case .channel?:
-            if let name = currentTarget.flatMap({ buffers[$0]?.name }), let channel = server.channel(name) {
+            if let name = target.flatMap({ buffers[$0]?.name }), let channel = server.channel(name) {
                 let members = channel.members.values.filter { server.fold($0.nick).hasPrefix(folded) && !server.isMe($0.nick) }
                 // People who spoke recently come first.
                 nicks = members.sorted { a, b in
@@ -534,7 +543,7 @@ extension Client {
                 }.map(\.nick)
             }
         case .query?:
-            if let name = currentTarget.flatMap({ buffers[$0]?.name }), server.fold(name).hasPrefix(folded) {
+            if let name = target.flatMap({ buffers[$0]?.name }), server.fold(name).hasPrefix(folded) {
                 nicks = [name]
             }
         default:
