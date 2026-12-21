@@ -295,37 +295,6 @@ jobs:
           "$NAME/swirc" --sample-config > config.toml
           "$NAME/swirc" --check-config --config config.toml
 
-  # TEMPORARY: removed before merge.
-  try-homebrew:
-    name: Try Homebrew on ${{ matrix.runner }}
-    needs: build-macos
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [macos-26, macos-26-intel]
-    runs-on: ${{ matrix.runner }}
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: swirc-macos-universal
-      - run: |
-          set -x
-          swift --version
-          tap="$(brew --repository)/Library/Taps/derekelewis/homebrew-swirc"
-          git clone -b claude/project-thread-pjzo7c https://github.com/derekelewis/homebrew-swirc "$tap"
-          sha="$(cut -d' ' -f1 swirc-macos-universal.tar.gz.sha256)"
-          sed -i '' "s|https://.*/swirc-macos-universal.tar.gz|file://$PWD/swirc-macos-universal.tar.gz|; s|0\\{64\\}|$sha|" "$tap/Formula/swirc.rb"
-          cat "$tap/Formula/swirc.rb"
-          time brew install derekelewis/swirc/swirc
-          bin="$(brew --prefix)/bin/swirc"
-          "$bin" --version
-          xattr -l "$(realpath "$bin")"
-          codesign -dv --verbose=2 "$(realpath "$bin")"
-          codesign --verify --strict --all-architectures "$(realpath "$bin")"
-          brew test derekelewis/swirc/swirc
-          brew linkage derekelewis/swirc/swirc
-          brew style derekelewis/swirc
-
   publish:
     name: Attach to release
     if: github.event_name != 'pull_request'
