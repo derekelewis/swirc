@@ -72,8 +72,9 @@ extension Client {
     public func handleInput(burst events: [InputEvent]) {
         if config.ui.pasteDetectMilliseconds > 0, let text = PasteDetector.text(of: events),
            pendingPaste != nil || PasteDetector.isPaste(text) {
+            lastInputTime = environment.now()
             handlePaste(text)
-            environment.requestRender()
+            requestRender()
             return
         }
         for event in events { handleInput(event) }
@@ -83,10 +84,13 @@ extension Client {
     public func handleInput(_ event: InputEvent) {
         switch event {
         case .key(let press):
+            lastInputTime = environment.now()
             handleKey(press)
         case .paste(let text):
+            lastInputTime = environment.now()
             handlePaste(text)
         case .mouseWheel(let up, let row, let column):
+            lastInputTime = environment.now()
             let window = paneWindow(atRow: row) ?? focusedWindow
             if let start = window.nicklistColumn, column >= start {
                 scrollNicklist(window, by: up ? -3 : 3)
@@ -97,9 +101,12 @@ extension Client {
             }
         case .focus(let focused):
             terminalFocused = focused
-            if focused { focusedWindow.activity = .none }
+            if focused {
+                focusedWindow.activity = .none
+                markVisibleBuffersRead()
+            }
         }
-        environment.requestRender()
+        requestRender()
     }
 
     func handleKey(_ press: KeyPress) {
@@ -248,19 +255,19 @@ extension Client {
     func scroll(_ window: Window, by rows: Int) {
         window.scrollOffset = max(0, window.scrollOffset &+ rows)
         if window.scrollOffset == 0 { window.unseenWhileScrolled = 0 }
-        environment.requestRender()
+        requestRender()
     }
 
     /// Moves the nick list by `rows` names (positive is down); drawing clamps it.
     func scrollNicklist(_ window: Window, by rows: Int) {
         window.nicklistOffset = max(0, window.nicklistOffset &+ rows)
-        environment.requestRender()
+        requestRender()
     }
 
     func scrollToBottom(_ window: Window) {
         window.scrollOffset = 0
         window.unseenWhileScrolled = 0
-        environment.requestRender()
+        requestRender()
     }
 
     func focusNextActiveWindow() {
@@ -295,7 +302,7 @@ extension Client {
             if targets.isEmpty { window.activeTarget = nil }
         }
         requestModesForVisibleChannels()
-        environment.requestRender()
+        requestRender()
     }
 
     // MARK: Paste
@@ -369,7 +376,7 @@ extension Client {
         default:
             break
         }
-        environment.requestRender()
+        requestRender()
     }
 
     /// Sends the waiting paste, which ends the question. The text typed before the paste was

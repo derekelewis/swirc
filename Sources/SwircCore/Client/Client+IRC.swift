@@ -24,7 +24,7 @@ extension Client {
         case .session(let sessionEvent):
             handle(sessionEvent, server: server)
         }
-        environment.requestRender()
+        requestRender()
     }
 
     func handleDisconnect(_ server: ServerState, reason: String, reconnectIn: Duration?) {
@@ -44,7 +44,7 @@ extension Client {
         server.notifyOnline.removeAll()
         server.isonTask?.cancel()
         server.isonTask = nil
-        server.channelList.receiving = false
+        server.channelList.cancelFetch()
         server.lag = nil
         server.registeredAt = nil
 
@@ -418,6 +418,8 @@ extension Client {
                 here.activeTarget = id
                 focus(here)
             } else if !existed, let pending = pendingJoinFocus, pending.server == server.name, pending.channels.contains(key) {
+                // Used once: a later JOIN of the same channel, such as a front-end's, leaves focus alone.
+                forgetPendingJoinFocus(server, [name])
                 if let window = windows(containing: id).first {
                     window.activeTarget = id
                     focus(window)
@@ -651,14 +653,12 @@ extension Client {
         case Numeric.endOfWhois, Numeric.endOfWhowas:
             info(reply, "End of WHOIS for \(p(1))", time: time)
         case Numeric.listStart:
-            server.channelList.reset()
-            server.channelList.receiving = true
+            server.channelList.listStarted()
         case Numeric.list:
             if server.channelList.entries.isEmpty && !server.channelList.receiving { server.channelList.receiving = true }
             server.channelList.add(name: p(1), users: Int(p(2)) ?? 0, topic: Self.stripListModes(p(3)))
         case Numeric.listEnd:
-            server.channelList.receiving = false
-            server.channelList.markDirty()
+            server.channelList.listEnded()
         case Numeric.channelModeIs:
             if let channel = server.channel(p(1)) {
                 channel.modes = Self.applyFlags(p(2), to: "")

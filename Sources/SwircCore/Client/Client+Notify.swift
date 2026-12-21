@@ -139,12 +139,13 @@ extension Client {
 
     // MARK: Attention
 
-    /// Raises a desktop notification for a buffer unless the user is already looking at it.
+    /// Raises a desktop notification for a buffer unless the user is already looking at it,
+    /// in the terminal or in a relay front-end.
     func attention(for id: BufferID, title: String, body: String) {
         let visible = windows(containing: id).contains { isVisible($0) }
-        if !terminalFocused || !visible {
-            desktopNotify(title: title, body: body)
-        }
+        if terminalFocused && visible { return }
+        if isReadingInFrontEnd(id) { return }
+        desktopNotify(title: title, body: body)
     }
 
     func desktopNotify(title: String, body: String) {

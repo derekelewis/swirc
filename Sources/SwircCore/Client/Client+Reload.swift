@@ -116,7 +116,7 @@ extension Client {
             changes.append("Added window \(windowNumber(window)): \(windowConfig.name)")
         }
 
-        environment.requestRender()
+        requestRender()
         return changes
     }
 

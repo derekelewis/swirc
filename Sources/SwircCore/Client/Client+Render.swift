@@ -30,6 +30,9 @@ extension Client {
         let paneCount = max(1, min(panes.count, available / 2))
         if panes.count > paneCount { panes.removeLast(panes.count - paneCount) }
         focusedPane = min(focusedPane, panes.count - 1)
+        // What is on screen now counts as read, and the activity list follows.
+        noteVisibleWindows()
+        markVisibleBuffersRead()
         var layouts: [PaneLayout] = []
         var top = 1
         for (index, pane) in panes.enumerated() {

@@ -146,7 +146,7 @@ extension Client {
             output.scrollOffset = 0
             output.unseenWhileScrolled = 0
         }
-        defer { environment.requestRender() }
+        defer { requestRender() }
         guard let matcher else { return }
 
         let lines = searched.lines.elements.filter { !$0.isLastlog }

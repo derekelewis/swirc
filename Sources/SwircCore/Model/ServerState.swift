@@ -50,6 +50,9 @@ final class ServerState {
     /// True while messages from new nicks are held in the server window.
     var holdingNewQueries = false
     var userRequestedDisconnect = false
+    /// Where replies go after a relay front-end's command was sent here (WHOIS output, error
+    /// numerics), until the TUI sends a command here or the time passes.
+    var frontEndReplies: (target: BufferID, until: Date)?
 
     init(config: ServerConfig, nick: String) {
         self.name = config.name

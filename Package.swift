@@ -43,10 +43,13 @@ let package = Package(
         // Terminal layer: raw mode, cell grid, diff renderer, Unicode width, keys, line editor.
         .target(name: "TerminalUI", swiftSettings: memorySafety),
 
+        // The relay protocol's objects and messages for front-ends; no networking.
+        .target(name: "RelayProtocol", swiftSettings: memorySafety),
+
         // The client: config, model, windows, commands, views, notify, logging.
         .target(
             name: "SwircCore",
-            dependencies: ["TOML", "IRCProtocol", "IRCNetwork", "TerminalUI"],
+            dependencies: ["TOML", "IRCProtocol", "IRCNetwork", "TerminalUI", "RelayProtocol"],
             swiftSettings: memorySafety
         ),
 
@@ -84,6 +87,6 @@ let package = Package(
             swiftSettings: memorySafety
         ),
         .testTarget(name: "TerminalUITests", dependencies: ["TerminalUI"], swiftSettings: memorySafety),
-        .testTarget(name: "SwircCoreTests", dependencies: ["SwircCore", "IRCTestServer"], swiftSettings: memorySafety),
+        .testTarget(name: "SwircCoreTests", dependencies: ["SwircCore", "IRCTestServer", "RelayProtocol"], swiftSettings: memorySafety),
     ]
 )
