@@ -218,7 +218,7 @@ jobs:
   # personal access token that can only run workflows in the tap. To make a new one when it
   # expires: open this link, set Repository access to "Only select repositories" >
   # derekelewis/homebrew-swirc, check that Actions is "Read and write", and generate it.
-  #   https://github.com/settings/personal-access-tokens/new?name=swirc+Homebrew+tap+bump&target_name=derekelewis&expires_in=366&actions=write
+  #   https://github.com/settings/personal-access-tokens/new?name=swirc+Homebrew+tap+bump&target_name=derekelewis&expires_in=90&actions=write
   # Then replace the secret (Settings > Secrets and variables > Actions) and re-run this job.
   bump-tap:
     name: Bump Homebrew tap
