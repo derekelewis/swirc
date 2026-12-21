@@ -10,7 +10,7 @@ interface with ANSI escape sequences (no curses) and talks to servers with Swift
   `chghost` and `MONITOR`.
 - A window per channel and per private conversation, and a status window for everything the
   servers say.
-- BitchX-style merged windows: one window can show any mix of channels and queries from any
+- ircII-style merged windows: one window can show any mix of channels and queries from any
   server, chosen with patterns. `Ctrl-X` picks which of them your typing goes to.
 - A nick list beside each channel.
 - A channel list browser (`/list`) that sorts by users or name and filters as you type.
