@@ -22,6 +22,15 @@ import TerminalUI
         await eventually { client.servers["test"]?.channel(channel)?.joined == true }
     }
 
+    func receivedTwice(_ server: TestIRCServer, _ line: String) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(8)
+        while ContinuousClock.now < deadline {
+            if await server.state.receivedLines.count(where: { $0 == line }) >= 2 { return true }
+            try? await Task.sleep(for: .milliseconds(15))
+        }
+        return false
+    }
+
     /// Drops the link, waits until the client is registered again, and returns what it sent since.
     func drop(_ client: Client, _ server: TestIRCServer) async throws -> [String] {
         let before = await server.state.receivedLines.count
@@ -48,7 +57,8 @@ import TerminalUI
         // Right after /disconnect it connects again.
         client.type("/disconnect")
         client.type("/connect test")
-        #expect(await eventually { client.servers["test"]!.channel("#a")?.joined != true })
+        // Count the joins the server saw: the client can be off #a too briefly to catch it.
+        #expect(await receivedTwice(server, "JOIN #a"))
         #expect(await joins(client, "#a"))
         await client.shutdown()
     }
