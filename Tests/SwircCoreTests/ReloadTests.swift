@@ -205,6 +205,30 @@ import Testing
         #expect(client.config.resolvedIdentity(for: client.servers["test"]!.config).realname == "New Name")
     }
 
+    @Test func changedChannelKeysAreUsedForTheNextJoin() throws {
+        let file = ConfigFile()
+        func configText(_ channels: [String]) -> String {
+            """
+            [logging]
+            enabled = false
+            [[servers]]
+            name = "test"
+            host = "127.0.0.1"
+            port = 1
+            tls = false
+            channels = \(channels)
+            """
+        }
+        let client = try makeOfflineClient(file: file, text: configText(["#a oldkey", "#b bkey", "#c"]))
+        let server = try #require(client.servers["test"])
+        server.setChannelKey("#b", "from-mode")
+        file.write(configText(["#a newkey", "#b bkey", "#c ckey"]))
+        client.type("/reload")
+        #expect(server.channelKey("#a") == "newkey")
+        #expect(server.channelKey("#b") == "from-mode")
+        #expect(server.channelKey("#c") == "ckey")
+    }
+
     @Test func notifyChangesReachConnectedServers() async throws {
         let server = try await TestIRCServer.start()
         defer { await server.stop() }

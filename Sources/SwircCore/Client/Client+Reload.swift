@@ -151,6 +151,12 @@ extension Client {
         where !kept.contains(server.fold(channel.name)) && server.channel(channel.name)?.joined != true {
             server.forgetChannel(channel.name)
         }
+        // A key that changed in the file is for the next JOIN. One the file left alone stays as it
+        // is, since MODE +k may have changed it since.
+        for channel in updated.autojoin {
+            let before = previous.autojoin.first { server.fold($0.name) == server.fold(channel.name) }
+            if let before, before.key != channel.key { server.setChannelKey(channel.name, channel.key) }
+        }
         let addedNames = added.map(\.name).joined(separator: ", ")
         if !added.isEmpty {
             if server.status == .connected {

@@ -401,6 +401,11 @@ extension Client {
             channel.name = name
             channel.joined = true
             server.noteJoined(name)
+            // The server sends these after a JOIN, but says nothing about a topic that is gone.
+            channel.topic = nil
+            channel.topicSetBy = nil
+            channel.topicTime = nil
+            channel.modes = ""
             channel.members.removeAll()
             channel.receivingNames = true
             channel.syncing = true

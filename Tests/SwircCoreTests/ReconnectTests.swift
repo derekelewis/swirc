@@ -71,6 +71,7 @@ import TerminalUI
         #expect(!client.servers["test"]!.away) // The server has not confirmed it yet.
 
         client.type("/back")
+        #expect(await received(server, "AWAY")) // Before the link drops, not counted after it.
         sent = try await drop(client, server)
         #expect(!sent.contains { $0.hasPrefix("AWAY") })
         await client.shutdown()
@@ -113,12 +114,15 @@ import TerminalUI
         let window = client.windows(containing: a)[0]
         client.focus(window)
         let order = client.windows.map { client.windowTitle($0) }
+        client.servers["test"]!.channel("#a")!.topic = "old topic"
         client.type("/cycle")
         #expect(await eventually { client.lines(a).filter { $0.kind == .join }.count == 2 })
         #expect(await joins(client, "#a"))
         #expect(client.focusedWindow === window)
         #expect(client.windows.map { client.windowTitle($0) } == order)
         #expect(await server.state.receivedLines.contains("JOIN #a hunter2"))
+        // Leaving destroyed the channel, and its topic with it.
+        #expect(client.servers["test"]!.channel("#a")!.topic == nil)
         // A later /part closes the window as always.
         client.type("/part")
         #expect(await eventually { client.buffers[a] == nil })
