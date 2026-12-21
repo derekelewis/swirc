@@ -61,6 +61,10 @@ extension Client {
             changes.append(new.logging.enabled ? "Logging to \(new.logging.directory)" : "Logging is off")
         }
 
+        if new.relays != old.relays {
+            changes.append("Relay changes take effect when swirc restarts")
+        }
+
         let newNotify = notifyNicks
         let before = Set(oldNotify.map { $0.lowercased() })
         let after = Set(newNotify.map { $0.lowercased() })

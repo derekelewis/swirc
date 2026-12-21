@@ -161,6 +161,37 @@ public struct ServerConfig: Sendable, Equatable {
     }
 }
 
+/// A token a front-end logs in with, from `[[relay.tokens]]`.
+public struct RelayTokenConfig: Sendable, Equatable {
+    public var name: String
+    public var secret: Secret
+    /// What the token may do; only "full" exists until scopes arrive.
+    public var scope: String
+
+    public init(name: String, secret: Secret, scope: String = "full") {
+        self.name = name
+        self.secret = secret
+        self.scope = scope
+    }
+}
+
+/// One relay for front-ends, from a `[[relay]]` table.
+public struct RelayConfig: Sendable, Equatable {
+    public var name: String
+    public var enabled = true
+    /// The Unix socket path, as written (with `~`).
+    public var socket: String?
+    public var maxClients = 8
+    public var syncLines = 100
+    /// Empty means swirc makes a token and keeps it in the state directory.
+    public var tokens: [RelayTokenConfig] = []
+
+    public init(name: String, socket: String? = nil) {
+        self.name = name
+        self.socket = socket
+    }
+}
+
 public struct WindowConfig: Sendable, Equatable {
     public var name: String
     public var buffers: [String]
@@ -177,6 +208,8 @@ public struct Config: Sendable, Equatable {
     public var windows: [WindowConfig] = []
     /// `[aliases]`: command aliases by lowercased name (see `/help alias`).
     public var aliases: [String: String] = [:]
+    /// `[[relay]]`: relays for other front-ends, such as a web app.
+    public var relays: [RelayConfig] = []
     public var quitMessage = "swirc"
     /// Notes produced while loading (such as a world-readable file with passwords).
     public var warnings: [String] = []
@@ -211,11 +244,18 @@ public struct Config: Sendable, Equatable {
     }
 
     var containsPlainSecrets: Bool {
-        servers.contains { server in
+        let inServers = servers.contains { server in
             if case .plain? = server.password { return true }
             if case .plain? = server.sasl?.password { return true }
             return false
         }
+        let inRelays = relays.contains { relay in
+            relay.tokens.contains { token in
+                if case .plain = token.secret { return true }
+                return false
+            }
+        }
+        return inServers || inRelays
     }
 
     public static func parse(_ text: String, fileName: String = "config.toml") throws -> Config {
@@ -293,8 +333,70 @@ public struct Config: Sendable, Equatable {
             config.windows.append(WindowConfig(name: name, buffers: buffers))
             try window.finish()
         }
+        var relayNames: Set<String> = []
+        var relaySockets: Set<String> = []
+        for (index, table) in (try root.tables("relay") ?? []).enumerated() {
+            let relay = try readRelay(table, index: index)
+            guard relayNames.insert(relay.name.lowercased()).inserted else {
+                throw ConfigError("relay[\(index)].name: \"\(relay.name)\" is used by more than one relay")
+            }
+            if let socket = relay.socket, !relaySockets.insert(expandPath(socket)).inserted {
+                throw ConfigError("relay[\(index)].socket: \(socket) is used by more than one relay")
+            }
+            config.relays.append(relay)
+            try table.finish()
+        }
         try root.finish()
         return config
+    }
+
+    /// The characters a relay or token name may use; relay names end up in file names.
+    static func isValidRelayName(_ name: String) -> Bool {
+        !name.isEmpty && name.count <= 32 && name.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-" || $0 == "_") }
+    }
+
+    static func readRelay(_ table: TableReader, index: Int) throws -> RelayConfig {
+        guard let name = try table.string("name") else {
+            throw ConfigError("relay[\(index)]: name is required")
+        }
+        guard isValidRelayName(name) else {
+            throw ConfigError("relay[\(index)].name: \"\(name)\" must be 1 to 32 letters, digits, - or _")
+        }
+        var relay = RelayConfig(name: name)
+        relay.enabled = try table.bool("enabled") ?? true
+        relay.socket = try table.string("socket")
+        if let socket = relay.socket, socket.isEmpty {
+            throw ConfigError("relay[\(index)].socket: must not be empty")
+        }
+        guard relay.socket != nil else {
+            throw ConfigError("relay[\(index)]: socket is required, such as socket = \"~/.local/state/swirc/\(name).sock\"")
+        }
+        relay.maxClients = try table.int("max_clients", range: 1...64) ?? relay.maxClients
+        relay.syncLines = try table.int("sync_lines", range: 0...100_000) ?? relay.syncLines
+        var tokenNames: Set<String> = []
+        for (tokenIndex, tokenTable) in (try table.tables("tokens") ?? []).enumerated() {
+            let path = "relay[\(index)].tokens[\(tokenIndex)]"
+            guard let tokenName = try tokenTable.string("name") else { throw ConfigError("\(path): name is required") }
+            guard isValidRelayName(tokenName) else {
+                throw ConfigError("\(path).name: \"\(tokenName)\" must be 1 to 32 letters, digits, - or _")
+            }
+            guard tokenNames.insert(tokenName.lowercased()).inserted else {
+                throw ConfigError("\(path).name: \"\(tokenName)\" is used by more than one token of this relay")
+            }
+            guard let secret = try readSecret(tokenTable, prefix: "token") else {
+                throw ConfigError("\(path): set token, token_env or token_command")
+            }
+            if case .plain(let value) = secret, value.utf8.count < 16 {
+                throw ConfigError("\(path).token: use at least 16 characters; a long random token is best")
+            }
+            let scope = try tokenTable.string("scope") ?? "full"
+            guard scope == "full" else {
+                throw ConfigError("\(path).scope: only \"full\" is supported in this version")
+            }
+            relay.tokens.append(RelayTokenConfig(name: tokenName, secret: secret, scope: scope))
+            try tokenTable.finish()
+        }
+        return relay
     }
 
     static func readAliases(_ table: TableReader) throws -> [String: String] {
@@ -462,6 +564,19 @@ public struct Config: Sendable, Equatable {
     # [[windows]]
     # name = "chat"
     # buffers = ["channel:libera/#swift", "query:*/*"]
+
+    # A relay lets other front-ends, such as a web app, attach to this swirc. Each [[relay]]
+    # table is a separate relay with its own socket and tokens. With no [[relay.tokens]],
+    # swirc makes a token and saves it as relay-<name>.token next to its state file.
+    # [[relay]]
+    # name = "local"
+    # socket = "~/.local/state/swirc/local.sock"   # Unix socket, only you can connect
+    # max_clients = 8
+    # sync_lines = 100                              # lines per buffer a front-end gets on attach
+    #
+    # [[relay.tokens]]
+    # name = "web"
+    # token_command = "security find-generic-password -s swirc-relay-web -w"
     """
 }
 

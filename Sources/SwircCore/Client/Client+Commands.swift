@@ -49,6 +49,7 @@ extension Client {
         CommandHelp(names: ["alias"], usage: "/alias [name [command]]", summary: "List aliases or define one (see /help alias)"),
         CommandHelp(names: ["unalias"], usage: "/unalias <name...>", summary: "Remove aliases"),
         CommandHelp(names: ["reload"], usage: "/reload", summary: "Read config.toml again and apply the changes (see /help reload)"),
+        CommandHelp(names: ["relay"], usage: "/relay [kick <client id>]", summary: "Show relays and the front-ends attached to them, or disconnect one"),
         CommandHelp(names: ["quit", "exit"], usage: "/quit [message]", summary: "Quit all servers and exit"),
     ]
 
@@ -407,6 +408,8 @@ extension Client {
             removeAliases(words)
         case "reload":
             commandReload()
+        case "relay":
+            commandRelay(words)
         case "quit", "exit":
             quitMessage = args.isEmpty ? nil : args
             environment.quit(0)

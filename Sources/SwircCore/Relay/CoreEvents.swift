@@ -2,48 +2,10 @@ import Foundation
 import IRCProtocol
 import RelayProtocol
 
-/// A change to the state that relay front-ends share: servers, buffers, lines, members, read
-/// markers and window definitions. Applied in order to a `CoreSnapshot`, the events give the
-/// same state as a new snapshot taken afterwards.
-enum CoreEvent: Equatable {
-    case server(Relay.Server)
-    case serverRemoved(name: String)
-    /// Every window definition, in window order.
-    case windows([Relay.WindowDef])
-    /// A buffer opened or changed. It carries the whole buffer.
-    case buffer(Relay.Buffer)
-    case bufferClosed(bid: Int)
-    /// A read marker moved; `unread` holds the counts after it.
-    case bufferRead(bid: Int, read: Relay.ReadMarker, unread: Relay.Unread)
-    case line(Relay.Line)
-    /// A channel's whole member list, after a large change.
-    case members(bid: Int, [Relay.Member])
-    case membersAdded(bid: Int, [Relay.Member])
-    /// Nicks as they were last sent.
-    case membersRemoved(bid: Int, nicks: [String])
-    /// Members whose nick stayed the same while something else changed.
-    case membersChanged(bid: Int, [Relay.Member])
-    case listProgress(server: String, ListProgress)
-}
-
-/// How far a server's channel list has come.
-struct ListProgress: Equatable {
-    var count: Int
-    var receiving: Bool
-}
-
-/// Everything a front-end gets when it attaches.
-struct CoreSnapshot: Equatable {
-    var servers: [Relay.Server]
-    var windows: [Relay.WindowDef]
-    /// In bid order.
-    var buffers: [Relay.Buffer]
-    /// Each buffer's lines, oldest first, by bid.
-    var lines: [Int: [Relay.Line]]
-    /// Each channel's members, by bid.
-    var members: [Int: [Relay.Member]]
-    var lists: [String: ListProgress]
-}
+/// Core events are the relay protocol's events; the names keep SwircCore readable.
+typealias CoreEvent = Relay.Event
+typealias CoreSnapshot = Relay.Snapshot
+typealias ListProgress = Relay.ListProgress
 
 /// The observers of core events, and what they were last told, so that a change made anywhere
 /// in the client is found by comparing instead of by hooking every place that makes one.
@@ -248,14 +210,37 @@ extension Client {
 
     // MARK: Snapshot
 
-    /// The state a front-end starts from, with at most `lines` lines per buffer. Pending
+    /// The state a front-end starts from, with at most `lines` lines per buffer. For buffers
+    /// in `have`, a front-end's newest line id by bid, only newer lines come, and the buffer is
+    /// marked as a gap when lines in between were dropped or would pass `lines`. Pending
     /// changes go to the observers first, so events after the snapshot are all newer than it.
-    func coreSnapshot(lines limit: Int = Int.max) -> CoreSnapshot {
+    func coreSnapshot(lines limit: Int = Int.max, after have: [Int: Int] = [:]) -> CoreSnapshot {
         flushCoreEvents()
+        let limit = max(0, limit)
         var lines: [Int: [Relay.Line]] = [:]
         var members: [Int: [Relay.Member]] = [:]
+        var gaps: Set<Int> = []
         for buffer in buffers.values {
-            lines[buffer.bid] = buffer.lines.elements.suffix(max(0, limit)).map { relayLine($0, bid: buffer.bid) }
+            let ring = buffer.lines
+            var picked: [Line] = []
+            if let seen = have[buffer.bid] {
+                var index = ring.count - 1
+                while index >= 0, ring[index].seq > seen {
+                    picked.append(ring[index])
+                    index -= 1
+                }
+                picked.reverse()
+                // Every ring line is newer than what the front-end has: if the ring is full,
+                // lines in between may have been dropped.
+                if index < 0, ring.count == ring.capacity { gaps.insert(buffer.bid) }
+                if picked.count > limit {
+                    picked = Array(picked.suffix(limit))
+                    gaps.insert(buffer.bid)
+                }
+            } else {
+                picked = Array(ring.elements.suffix(limit))
+            }
+            lines[buffer.bid] = picked.map { relayLine($0, bid: buffer.bid) }
             if case .channel = buffer.id { members[buffer.bid] = relayMembers(of: buffer) }
         }
         var lists: [String: ListProgress] = [:]
@@ -266,7 +251,8 @@ extension Client {
             buffers: buffers.values.sorted { $0.bid < $1.bid }.map(relayBuffer),
             lines: lines,
             members: members,
-            lists: lists
+            lists: lists,
+            gaps: gaps
         )
     }
 
