@@ -1,7 +1,7 @@
 # Builds statically linked Linux binaries of swirc (x86_64 and aarch64) with the Swift Static
 # Linux SDK, which links against musl, so the same binary runs on any distribution with nothing
-# else installed. On a published release the tarballs are attached to that release; on a pull
-# request they are only built and tested.
+# else installed. On a published release the tarballs are attached to that release, with a build
+# attestation for each; on a pull request they are only built and tested.
 #
 # To add Linux binaries to a release that already exists, run this workflow by hand
 # (Actions > Linux release > Run workflow) and give it the release's tag.
@@ -184,6 +184,10 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      # For the build attestation: id-token to get a Sigstore signing certificate,
+      # attestations to store the attestation with the repository.
+      id-token: write
+      attestations: write
     steps:
       - name: Download
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -191,6 +195,14 @@ jobs:
           pattern: swirc-linux-*
           merge-multiple: true
           path: dist
+
+      # Records, signed by GitHub, that this workflow built each tarball from this commit.
+      # Check one with: gh attestation verify swirc-linux-x86_64.tar.gz -R derekelewis/swirc
+      # The tap's bump workflow checks them before it moves the formula to a new release.
+      - name: Attest the tarballs
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: dist/*.tar.gz
 
       - name: Upload to the release
         env:

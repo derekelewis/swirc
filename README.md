@@ -48,7 +48,13 @@ install swirc-linux-$(uname -m)/swirc ~/.local/bin/    # or anywhere on your PAT
 ```
 
 Each tarball has a `.sha256` file beside it, and holds the license and the notices of the
-libraries built into the binary.
+libraries built into the binary. Releases after 0.1.1 also have a signed tag and a build
+attestation for each tarball: a record, signed by GitHub, that swirc's release workflow built
+it from the tagged commit. To check a tarball with the GitHub CLI:
+
+```sh
+gh attestation verify swirc-linux-$(uname -m).tar.gz -R derekelewis/swirc
+```
 
 ## Building
 
