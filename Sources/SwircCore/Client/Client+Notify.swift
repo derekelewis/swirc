@@ -144,14 +144,18 @@ extension Client {
     // MARK: Attention
 
     /// Raises a desktop notification for a buffer unless the user is already looking at it,
-    /// in the terminal or in a relay front-end, and tells front-ends the same. `line` is the
-    /// line that caused it.
+    /// in the terminal or in a relay front-end, and tells front-ends. `line` is the line that
+    /// caused it.
+    ///
+    /// Front-ends hear of it even while the terminal shows the buffer: a terminal in tmux or
+    /// screen often sends no focus events, so it looks focused all the time, and the buffer
+    /// shown there is often the one the user was in when they left. The event carries presence
+    /// with the terminal's idle time, and a push agent decides from that.
     func attention(for id: BufferID, title: String, body: String, reason: Relay.Notification.Reason = .highlight,
                    line: Int? = nil) {
-        let visible = windows(containing: id).contains { isVisible($0) }
-        if terminalFocused && visible { return }
         if isReadingInFrontEnd(id) { return }
-        desktopNotify(title: title, body: body)
+        let visible = windows(containing: id).contains { isVisible($0) }
+        if !(terminalFocused && visible) { desktopNotify(title: title, body: body) }
         if let buffer = buffers[id] {
             notifyFrontEnds(Relay.Notification(reason: reason, line: line, bid: buffer.bid, key: id.description,
                                                title: title, body: body, present: userIsPresent))
@@ -167,6 +171,7 @@ extension Client {
             guard Self.withinRate(&recentRelayNotifications, limit: limit, now: environment.now(), record: false) else { return }
         }
         var notification = notification
+        notification.presence = relayPresence()
         notification.title = Self.notificationText(notification.title, limit: 80)
         notification.body = Self.notificationText(notification.body, limit: 200)
         emit(.notification(notification))

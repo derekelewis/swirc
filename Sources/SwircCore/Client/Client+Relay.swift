@@ -123,11 +123,9 @@ extension Client: RelayHost {
     }
 
     public func relayPresence(client: Int, name: String?, visible: Bool, focused: Int?, lastInputAgo: Int?) -> RelayRequestError? {
-        var focusedID: BufferID?
-        if let focused {
-            guard let buffer = buffer(bid: focused) else { return .noSuchBuffer(focused) }
-            focusedID = buffer.id
-        }
+        // A front-end can still name a buffer that just closed (its bufferClosed event was on
+        // the way): it then shows no buffer, and the rest of the report still counts.
+        let focusedID = focused.flatMap { buffer(bid: $0)?.id }
         updatePresence(of: client, name: name, visible: visible, focused: focusedID,
                        lastInputAgo: lastInputAgo.map { .seconds(max(0, $0)) })
         return nil

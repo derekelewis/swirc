@@ -37,7 +37,8 @@ public protocol RelayHost: AnyObject {
     /// Tab completion for `text` with the cursor at `cursor` (UTF-16 offset), as the terminal
     /// would complete it in a window whose target is `bid`.
     func relayComplete(bid: Int, text: String, cursor: Int) -> Result<RelayCompletion, RelayRequestError>
-    /// Records what front-end `client` says about the user there.
+    /// Records what front-end `client` says about the user there. A `focused` bid swirc no
+    /// longer knows counts as no buffer.
     func relayPresence(client: Int, name: String?, visible: Bool, focused: Int?, lastInputAgo: Int?) -> RelayRequestError?
     /// Front-end `client` went away.
     func relayClientLeft(_ client: Int)

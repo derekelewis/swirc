@@ -26,6 +26,9 @@ final class RelaySession {
     private(set) var forms: TextForms = .text
     /// Whether it synced with nick lists, and so gets member events.
     private(set) var wantsMembers = true
+    /// Channels whose nick list it fetched with `members` after syncing without nick lists. It
+    /// gets their member events from then on, so the list it holds stays right.
+    private(set) var memberBids: Set<Int> = []
     /// Whether it ever reported presence, which must be taken back when it goes.
     private var reportedPresence = false
 
@@ -91,13 +94,19 @@ final class RelaySession {
     }
 
     /// Whether this front-end's scope lets it see `event`. A notify token sees buffers and
-    /// read markers, never the lines in them.
+    /// read markers, never the lines in them. Member events go to front-ends that synced with
+    /// nick lists, or that fetched that channel's list since. A closed buffer's fetched list is
+    /// forgotten here.
     func mayReceive(_ event: Relay.Event) -> Bool {
         let seesLines = (scope ?? .notify) >= .read
         switch event {
         case .line, .listProgress: return seesLines
-        case .members, .membersAdded, .membersRemoved, .membersChanged: return seesLines && wantsMembers
-        case .server, .serverRemoved, .windows, .buffer, .bufferClosed, .bufferRead, .presence, .notification: return true
+        case .members(let bid, _), .membersAdded(let bid, _), .membersRemoved(let bid, _), .membersChanged(let bid, _):
+            return seesLines && (wantsMembers || memberBids.contains(bid))
+        case .bufferClosed(let bid):
+            memberBids.remove(bid)
+            return true
+        case .server, .serverRemoved, .windows, .buffer, .bufferRead, .presence, .notification: return true
         }
     }
 
@@ -233,6 +242,7 @@ final class RelaySession {
         let snapshot = host.relaySnapshot(lines: seesLines ? lines : 0, after: have)
         self.forms = forms
         self.wantsMembers = wantsMembers
+        memberBids = []
         for entry in snapshot.servers {
             if let text = Wire.event(.server(entry), forms: forms) { connection.sendSnapshot(text) }
         }
@@ -277,6 +287,8 @@ final class RelaySession {
         let host = try liveHost()
         guard let bid = try request.int("bid") else { throw .badRequest("bid is required") }
         let members = try host.relayMembers(bid: bid).get()
+        // Without nick lists from sync, asking for one subscribes to its changes.
+        if !wantsMembers { memberBids.insert(bid) }
         respond(request.id) { json in Wire.writeMembers(members, to: &json) }
     }
 

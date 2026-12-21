@@ -442,10 +442,14 @@ logging in with a token first. The status bar shows `[Relay: N]` while N front-e
 attached. Front-ends get nick lists, open queries and close channels and queries without
 moving the terminal's focus, browse a server's `/LIST` with their own filter and order, and
 ask for tab completion as the terminal would complete. A front-end also says whether it is
-visible and which buffer it shows: swirc then skips its terminal notification for a buffer you
-are reading there, and when it does notify (highlights, private messages, `/notify` alerts) it
-sends front-ends a notification too, limited by `desktop_per_minute`, saying whether you are
-at swirc anywhere, so a push service can alert your phone only when you are away. `/reload` applies relay changes: relays start and stop, a relay whose listeners
+visible and which buffer it shows: swirc then skips every notification for a buffer you are
+reading there. Otherwise a highlight, private message or `/notify` alert also goes to
+front-ends as a notification, limited by `desktop_per_minute`, even when the terminal shows
+that buffer, with how long the terminal and each front-end have been idle. A push service can
+then alert your phone only when you are away, even under tmux or screen, which often pass on no
+focus events, so the terminal counts as focused all the time.
+
+`/reload` applies relay changes: relays start and stop, a relay whose listeners
 changed restarts, and front-ends whose token was removed or changed are disconnected. Every
 `/reload` also runs token commands and reads token files again, so a rotated secret takes
 effect at once, and tries again to start relays that failed to. If a running relay's tokens

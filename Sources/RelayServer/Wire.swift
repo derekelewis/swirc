@@ -101,6 +101,11 @@ enum Wire {
             json.string("title", notification.title)
             json.string("body", notification.body)
             json.bool("present", notification.present)
+            if let presence = notification.presence {
+                json.beginObject("presence")
+                write(presence, to: &json)
+                json.endObject()
+            }
         }
         json.endObject()
         return json.output

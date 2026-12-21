@@ -78,6 +78,11 @@ import Testing
                                            title: "alice in #swift", body: "hi derek", present: false)
         #expect(Wire.event(.notification(highlight), forms: .text)
                 == #"{"type":"notification","line":40233,"bid":12,"key":"channel:libera/#swift","reason":"highlight","title":"alice in #swift","body":"hi derek","present":false}"#)
+        let away = Relay.Presence(present: true, tui: .init(focused: true, lastInputAgo: 600), clients: [])
+        let tmux = Relay.Notification(reason: .highlight, line: 40234, bid: 12, key: "channel:libera/#swift",
+                                      title: "alice in #swift", body: "still there?", present: true, presence: away)
+        #expect(Wire.event(.notification(tmux), forms: .text)
+                == #"{"type":"notification","line":40234,"bid":12,"key":"channel:libera/#swift","reason":"highlight","title":"alice in #swift","body":"still there?","present":true,"presence":{"present":true,"tui":{"focused":true,"lastInputAgo":600},"clients":[]}}"#)
         let online = Relay.Notification(reason: .notify, server: "libera", nick: "alice", title: "alice is online",
                                         body: "on libera", present: false)
         #expect(Wire.event(.notification(online), forms: .text)

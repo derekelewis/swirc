@@ -100,9 +100,13 @@ extension Relay {
         public var body: String
         /// Whether the user was looking at swirc anywhere at the time.
         public var present: Bool
+        /// Presence as it stood, with the terminal's current idle time, so a push agent can
+        /// decide whether the user is around. A terminal in tmux or screen often sends no focus
+        /// events and so counts as focused all the time; its idle time still tells.
+        public var presence: Presence?
 
         public init(reason: Reason, line: Int? = nil, bid: Int? = nil, key: String? = nil, server: String? = nil,
-                    nick: String? = nil, title: String, body: String, present: Bool) {
+                    nick: String? = nil, title: String, body: String, present: Bool, presence: Presence? = nil) {
             self.reason = reason
             self.line = line
             self.bid = bid
@@ -112,6 +116,7 @@ extension Relay {
             self.title = title
             self.body = body
             self.present = present
+            self.presence = presence
         }
     }
 

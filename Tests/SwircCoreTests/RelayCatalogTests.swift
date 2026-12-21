@@ -4,6 +4,7 @@ import IRCTestServer
 import NIOCore
 import RelayProtocol
 @testable import RelayServer
+import TerminalUI
 import Testing
 @testable import SwircCore
 
@@ -129,6 +130,21 @@ import Testing
         #expect(await quiet.response(to: 5)?["error"]?["code"] == .string("bad_request"))
         quiet.send(#"{"id":6,"type":"members","bid":99999}"#)
         #expect(await quiet.response(to: 6)?["error"]?["code"] == .string("no_such_buffer"))
+
+        // Asking for a list subscribes to that channel's changes, and only that channel's.
+        await server.state.broadcast(":carol!c@h JOIN #b")
+        await server.state.broadcast(":carol!c@h JOIN #a")
+        let carol = try #require(await quiet.message { $0["type"] == .string("member") })
+        #expect(carol["bid"] == .int(bidA))
+        #expect(carol["op"] == .string("add"))
+        #expect(nicks(carol["members"]) == ["carol"])
+        let session = try #require(relay.sessions.first { !$0.wantsMembers })
+        #expect(session.memberBids == [bidA])
+        // A closed channel's subscription goes with it.
+        web.send(#"{"id":4,"type":"buffer.close","bid":\#(bidA)}"#)
+        _ = await quiet.message { $0["type"] == .string("buffer.closed") && $0["bid"] == .int(bidA) }
+        #expect(session.memberBids.isEmpty)
+
         web.send(#"{"id":3,"type":"sync","members":"some"}"#)
         #expect(await web.response(to: 3)?["error"]?["code"] == .string("bad_request"))
     }
@@ -423,6 +439,54 @@ import Testing
         let left = try #require(await pusher.message { $0["type"] == .string("presence") && $0["clients"] == .array([]) })
         #expect(left["present"] == .bool(false))
         #expect(client.frontEndPresence.isEmpty)
+    }
+
+    /// A terminal in tmux sends no focus events and counts as focused, so the buffer it shows
+    /// gets no desktop notification, but front-ends still hear of it with the terminal's idle
+    /// time, for a push agent to judge.
+    @Test func notificationsReachFrontEndsWhileTheTerminalShowsTheBuffer() async throws {
+        let server = try await TestIRCServer.start()
+        defer { await server.stop() }
+        final class Clock { var now = Date(timeIntervalSince1970: 1_800_000_000) }
+        let clock = Clock()
+        let (client, capture) = await started(server)
+        defer { await client.shutdown() }
+        client.environment.now = { clock.now }
+        let (path, directory) = socketPath()
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let notifyToken = "notify-token-0123456789abcd"
+        let relay = try await startRelay(for: client, path: path) {
+            $0.tokens = [.init(name: "web", value: token), .init(name: "push", value: notifyToken, scope: .notify)]
+        }
+        defer { await relay.stop(reason: "done") }
+        let bidA = try #require(client.buffers[a]?.bid)
+        let (web, _) = try await attach(path)
+        defer { await web.close() }
+        let (pusher, _) = try await attach(path, token: notifyToken)
+        defer { await pusher.close() }
+
+        // The terminal shows #a and has never had a focus event; the last key was 10 minutes ago.
+        client.focus(client.windows(containing: a)[0])
+        client.handleInput(.key(KeyPress(.character("x"))))
+        clock.now += 600
+        await server.state.broadcast(":bob!b@h PRIVMSG #a :me: still there?")
+        let alert = try #require(await pusher.message { $0["type"] == .string("notification") })
+        #expect(alert["bid"] == .int(bidA))
+        #expect(alert["present"] == .bool(true))
+        #expect(alert["presence"]?["tui"]?["focused"] == .bool(true))
+        #expect(alert["presence"]?["tui"]?["lastInputAgo"] == .int(600))
+        #expect(alert["presence"]?["clients"] == .array([]))
+        #expect(!capture.writes.contains { $0.contains("still there") })
+
+        // A report naming a buffer that just closed still counts, as showing no buffer.
+        web.send(#"{"id":3,"type":"presence","visible":true,"focused":\#(bidA)}"#)
+        #expect(await web.response(to: 3)?["ok"] == .bool(true))
+        web.send(#"{"id":4,"type":"presence","visible":false,"focused":99999,"lastInputAgo":5}"#)
+        #expect(await web.response(to: 4)?["ok"] == .bool(true))
+        let report = try #require(client.frontEndPresence.values.first)
+        #expect(!report.visible)
+        #expect(report.focused == nil)
+        #expect(!client.isReadingInFrontEnd(a))
     }
 
     // MARK: Scopes
