@@ -52,13 +52,17 @@ extension Client {
         server.isonTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                let nicks = self.notifyNicks
-                if !nicks.isEmpty, server.status == .connected {
-                    self.send(server, IRCMessage("ISON", nicks.prefix(40).joined(separator: " ")))
-                }
+                self.sendISON(server)
                 try? await Task.sleep(for: .seconds(60))
             }
         }
+    }
+
+    /// Asks about every watched nick: `handleISON` takes a nick missing from the answer as offline.
+    func sendISON(_ server: ServerState) {
+        let nicks = notifyNicks
+        guard !nicks.isEmpty, server.status == .connected else { return }
+        send(server, IRCMessage("ISON", nicks.prefix(40).joined(separator: " ")))
     }
 
     func handleISON(_ reply: String, server: ServerState) {
@@ -101,20 +105,21 @@ extension Client {
             state.notifyAdded.append(nick)
         }
         saveState()
-        startWatching(nick)
+        startWatching([nick])
     }
 
-    /// Starts watching a nick that was just added to the notify list on every connected server.
-    func startWatching(_ nick: String) {
+    /// Starts watching nicks that were just added to the notify list on every connected server.
+    func startWatching(_ nicks: [String]) {
+        guard !nicks.isEmpty else { return }
         for server in servers.values where server.status == .connected {
-            server.notifyAwaitingInitial.insert(server.fold(nick))
+            for nick in nicks { server.notifyAwaitingInitial.insert(server.fold(nick)) }
             server.notifyInitialSyncUntil = environment.now().addingTimeInterval(15)
             if server.isupport.monitorLimit != nil {
-                send(server, IRCMessage("MONITOR", "+", nick))
+                for nick in nicks { send(server, IRCMessage("MONITOR", "+", nick)) }
             } else if server.isonTask == nil {
                 startISONPolling(server)
             } else {
-                send(server, IRCMessage("ISON", nick))
+                sendISON(server)
             }
         }
     }

@@ -73,7 +73,7 @@ extension Client {
         let newNotify = notifyNicks
         let before = Set(oldNotify.map { $0.lowercased() })
         let after = Set(newNotify.map { $0.lowercased() })
-        for nick in newNotify where !before.contains(nick.lowercased()) { startWatching(nick) }
+        startWatching(newNotify.filter { !before.contains($0.lowercased()) })
         for nick in oldNotify where !after.contains(nick.lowercased()) { stopWatching(nick) }
         if before != after {
             changes.append(newNotify.isEmpty ? "The notify list is empty" : "Notify list: \(newNotify.joined(separator: ", "))")
@@ -145,6 +145,12 @@ extension Client {
 
         let listed = Set(previous.autojoin.map { server.fold($0.name) })
         let added = updated.autojoin.filter { !listed.contains(server.fold($0.name)) }
+        // A channel taken out of the file is not tried again, unless you are on it.
+        let kept = Set(updated.autojoin.map { server.fold($0.name) })
+        for channel in previous.autojoin
+        where !kept.contains(server.fold(channel.name)) && server.channel(channel.name)?.joined != true {
+            server.forgetChannel(channel.name)
+        }
         let addedNames = added.map(\.name).joined(separator: ", ")
         if !added.isEmpty {
             if server.status == .connected {
