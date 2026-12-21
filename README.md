@@ -448,10 +448,12 @@ scope = "read"
   yet, and closes any more at once.
 
 Front-ends speak WebSocket: `GET /relay` with the subprotocol `swirc.v1`, then JSON messages,
-logging in with a token first. The status bar shows `[Relay: N]` while N front-ends are
-attached. Front-ends page back through history past what swirc holds in memory: once a buffer's
-`scrollback_lines` run out, the pages go on into its log files. Front-ends get nick lists, open queries and close channels and queries without
-moving the terminal's focus, browse a server's `/LIST` with their own filter and order, and
+logging in with a token first. [docs/relay-protocol.md](docs/relay-protocol.md) describes the
+protocol for front-end authors, with an example of every message. The status bar shows
+`[Relay: N]` while N front-ends are attached. Front-ends page back through history past what
+swirc holds in memory: once a buffer's `scrollback_lines` run out, the pages go on into its log
+files. Front-ends get nick lists, open queries and close channels and queries without moving
+the terminal's focus, browse a server's `/LIST` with their own filter and order, and
 ask for tab completion as the terminal would complete. A front-end also says whether it is
 visible and which buffer it shows: swirc then skips every notification for a buffer you are
 reading there. Otherwise a highlight, private message or `/notify` alert also goes to
@@ -464,8 +466,7 @@ focus events, so the terminal counts as focused all the time.
 changed restarts, and front-ends whose token was removed or changed are disconnected. Every
 `/reload` also runs token commands and reads token files again, so a rotated secret takes
 effect at once, and tries again to start relays that failed to. If a running relay's tokens
-can no longer be read, it stops until they can. The protocol is described at
-https://claude.ai/artifact/DYjndTDcyhvFRDqkdhuejz.
+can no longer be read, it stops until they can.
 
 ## Layout of the code
 
