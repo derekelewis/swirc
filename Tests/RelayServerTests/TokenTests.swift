@@ -68,7 +68,14 @@ import Testing
         try Data("my-own-token-0123456789\n".utf8).write(to: URL(fileURLWithPath: path))
         #expect(try RelaySettings.generatedToken(at: path).token == "my-own-token-0123456789")
 
+        // A file others can read is made private before it is used.
+        try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path)
+        _ = try RelaySettings.generatedToken(at: path)
+        #expect((try FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? NSNumber)?.intValue == 0o600)
+
         try Data("\n".utf8).write(to: URL(fileURLWithPath: path))
+        #expect(throws: RelayError.self) { try RelaySettings.generatedToken(at: path) }
+        try Data("too-short\n".utf8).write(to: URL(fileURLWithPath: path))
         #expect(throws: RelayError.self) { try RelaySettings.generatedToken(at: path) }
     }
 }

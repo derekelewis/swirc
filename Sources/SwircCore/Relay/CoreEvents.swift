@@ -230,9 +230,8 @@ extension Client {
                     index -= 1
                 }
                 picked.reverse()
-                // Every ring line is newer than what the front-end has: if the ring is full,
-                // lines in between may have been dropped.
-                if index < 0, ring.count == ring.capacity { gaps.insert(buffer.bid) }
+                // Lines the front-end never got were dropped to make room.
+                if buffer.droppedThroughSeq > seen { gaps.insert(buffer.bid) }
                 if picked.count > limit {
                     picked = Array(picked.suffix(limit))
                     gaps.insert(buffer.bid)

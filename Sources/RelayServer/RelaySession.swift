@@ -180,11 +180,11 @@ final class RelaySession {
         let snapshot = host.relaySnapshot(lines: lines, after: have)
         self.forms = forms
         for entry in snapshot.servers {
-            if let text = Wire.event(.server(entry), forms: forms) { connection.send(text) }
+            if let text = Wire.event(.server(entry), forms: forms) { connection.sendSnapshot(text) }
         }
-        if let text = Wire.event(.windows(snapshot.windows), forms: forms) { connection.send(text) }
+        if let text = Wire.event(.windows(snapshot.windows), forms: forms) { connection.sendSnapshot(text) }
         for buffer in snapshot.buffers {
-            if let text = Wire.event(.buffer(buffer), forms: forms) { connection.send(text) }
+            if let text = Wire.event(.buffer(buffer), forms: forms) { connection.sendSnapshot(text) }
         }
         for buffer in snapshot.buffers {
             let bufferLines = snapshot.lines[buffer.bid] ?? []
@@ -195,7 +195,7 @@ final class RelaySession {
             var start = 0
             repeat {
                 let end = min(bufferLines.count, start + 500)
-                connection.send(Wire.lines(bid: buffer.bid, Array(bufferLines[start..<end]), gap: gap && start == 0, forms: forms))
+                connection.sendSnapshot(Wire.lines(bid: buffer.bid, Array(bufferLines[start..<end]), gap: gap && start == 0, forms: forms))
                 start = end
             } while start < bufferLines.count
         }

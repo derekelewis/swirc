@@ -197,7 +197,11 @@ extension Client {
 
     /// Gives every buffer and window the new scrollback size, keeping the newest lines.
     func resizeScrollback(to lines: Int) {
-        for buffer in buffers.values { buffer.lines.resize(to: lines) }
+        for buffer in buffers.values {
+            if let dropped = buffer.lines.resize(to: lines).last {
+                buffer.droppedThroughSeq = max(buffer.droppedThroughSeq, dropped.seq)
+            }
+        }
         for window in windows { window.lines.resize(to: lines) }
     }
 }

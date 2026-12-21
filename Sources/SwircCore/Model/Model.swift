@@ -16,13 +16,17 @@ struct Ring<Element> {
 
     var count: Int { storage.count }
 
-    mutating func append(_ element: Element) {
+    /// Adds `element` as the newest; returns the oldest element if it had to make room.
+    @discardableResult
+    mutating func append(_ element: Element) -> Element? {
         if storage.count < capacity {
             storage.append(element)
-        } else {
-            storage[start] = element
-            start = (start + 1) % capacity
+            return nil
         }
+        let dropped = storage[start]
+        storage[start] = element
+        start = (start + 1) % capacity
+        return dropped
     }
 
     mutating func removeAll() {
@@ -38,14 +42,17 @@ struct Ring<Element> {
         for element in kept { append(element) }
     }
 
-    /// Changes the capacity, keeping the newest elements that fit.
-    mutating func resize(to newCapacity: Int) {
+    /// Changes the capacity, keeping the newest elements that fit. Returns the ones dropped.
+    @discardableResult
+    mutating func resize(to newCapacity: Int) -> [Element] {
         let newCapacity = max(1, newCapacity)
-        guard newCapacity != capacity else { return }
-        let kept = elements.suffix(newCapacity)
+        guard newCapacity != capacity else { return [] }
+        let all = elements
+        let kept = all.suffix(newCapacity)
         capacity = newCapacity
         removeAll()
         for element in kept { append(element) }
+        return Array(all.prefix(all.count - kept.count))
     }
 
     /// Element `index` counted from the oldest.
@@ -185,6 +192,9 @@ final class Buffer {
     let bid: Int
     var name: String
     var lines: Ring<Line>
+    /// The newest line dropped from `lines` to make room. A front-end whose newest line is
+    /// older than this missed lines that are gone.
+    var droppedThroughSeq = 0
     /// The read marker: lines with a higher sequence number are unread. It only moves forward.
     var readSeq: Int
     /// When the newest read line was sent, saved across restarts by buffer key.

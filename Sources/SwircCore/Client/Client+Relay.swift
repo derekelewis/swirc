@@ -109,12 +109,20 @@ extension Client: RelayHost {
         guard let socket = relayConfig.socket else { return nil }
         var tokens: [RelaySettings.Token] = []
         for token in relayConfig.tokens {
+            let value: String
             do {
-                tokens.append(RelaySettings.Token(name: token.name, value: try token.secret.resolve(), scope: token.scope))
+                value = try token.secret.resolve()
             } catch {
                 self.error(.status, "relay \(relayConfig.name): token \(token.name): \(error); the relay is not started")
                 return nil
             }
+            // token = "..." is checked with the config; tokens from the environment or a
+            // command are checked here.
+            guard value.utf8.count >= RelaySettings.minimumTokenLength else {
+                self.error(.status, "relay \(relayConfig.name): token \(token.name) is shorter than \(RelaySettings.minimumTokenLength) characters; the relay is not started")
+                return nil
+            }
+            tokens.append(RelaySettings.Token(name: token.name, value: value, scope: token.scope))
         }
         if tokens.isEmpty {
             guard let statePath = environment.statePath else {

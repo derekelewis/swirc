@@ -222,6 +222,23 @@ import Testing
         let gapped = await check.messages(through: 5)
         let gapLines = try #require(gapped.first { $0["type"] == .string("lines") && $0["bid"] == .int(bidA) })
         #expect(gapLines["gap"] == .bool(true))
+
+        // A larger scrollback after /reload does not hide the lines that were dropped.
+        client.resizeScrollback(to: 5000)
+        check.send(#"{"id":6,"type":"sync","have":{"run":"\#(client.runID)","lines":{"\#(bidA)":\#(mark)}}}"#)
+        let resized = await check.messages(through: 6)
+        #expect(resized.first { $0["type"] == .string("lines") && $0["bid"] == .int(bidA) }?["gap"] == .bool(true))
+        // A front-end that has every line it missed gets no gap.
+        let newest = client.lineSequence
+        client.info(a, "after resize")
+        check.send(#"{"id":7,"type":"sync","have":{"run":"\#(client.runID)","lines":{"\#(bidA)":\#(newest)}}}"#)
+        let current = await check.messages(through: 7)
+        let fresh = try #require(current.first { $0["type"] == .string("lines") && $0["bid"] == .int(bidA) })
+        #expect(fresh["gap"] == .bool(false))
+        #expect(fresh["lines"].map { value -> Int in
+            if case .array(let items) = value { return items.count }
+            return -1
+        } == 1)
     }
 
     // MARK: Refusals
@@ -328,6 +345,49 @@ import Testing
         // The connection may already be gone.
         _ = try? await web.channel.setOption(ChannelOptions.autoRead, value: true).get()
         #expect(await web.waitUntilClosed())
+    }
+
+    /// A snapshot bigger than the outbound limit reaches a client that reads it slowly, so
+    /// the client is not dropped and asked for the same snapshot again on every reconnect.
+    @Test func bigSnapshotsAreNotDropped() async throws {
+        let server = try await TestIRCServer.start()
+        defer { await server.stop() }
+        let client = await started(server) { $0.ui.scrollbackLines = 3000 }
+        defer { await client.shutdown() }
+        let (path, directory) = socketPath()
+        defer { try? FileManager.default.removeItem(atPath: directory) }
+        let relay = try await startRelay(for: client, path: path) {
+            $0.outboundLimit = 16 << 10
+            $0.outboundGrace = .milliseconds(100)
+        }
+        defer { await relay.stop(reason: "done") }
+        let text = String(repeating: "x", count: 1000)
+        for i in 0..<3000 { client.info(.status, "\(text) \(i)") }
+
+        let web = try await RelayTestClient.connect(path: path)
+        defer { await web.close() }
+        _ = await web.message()
+        web.send(auth())
+        #expect(await web.response(to: 1)?["ok"] == .bool(true))
+        try await web.channel.setOption(ChannelOptions.autoRead, value: false).get()
+        web.send(#"{"id":2,"type":"sync","lines":3000}"#)
+        // About 3 MB waits for a client that reads nothing, far past 4 × 16 KiB and the grace.
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(relay.authenticatedCount == 1)
+        try await web.channel.setOption(ChannelOptions.autoRead, value: true).get()
+        let snapshot = await web.messages(through: 2)
+        #expect(snapshot.last?["ok"] == .bool(true))
+        let lineCount = snapshot.filter { $0["type"] == .string("lines") }.reduce(0) { total, message in
+            if case .array(let items)? = message["lines"] { return total + items.count }
+            return total
+        }
+        #expect(lineCount >= 3000)
+        #expect(relay.authenticatedCount == 1)
+
+        // Live events past the limit still drop a client that stops reading.
+        try await web.channel.setOption(ChannelOptions.autoRead, value: false).get()
+        for i in 0..<3000 { client.info(.status, "\(text) \(i)") }
+        #expect(await eventually { relay.authenticatedCount == 0 })
     }
 
     @Test func silentClientsAreDroppedAndLiveOnesKept() async throws {
@@ -462,6 +522,15 @@ import Testing
         let (back, _) = try await RelayTestClient.attach(path: path, token: generated)
         await back.close()
         await again.shutdown()
+
+        // A token from the environment or a command must be as long as a written one.
+        var short = RelayConfig(name: "short", socket: directory + "/short.sock")
+        short.tokens = [RelayTokenConfig(name: "web", secret: .command("echo short"))]
+        let (shortClient, _) = makeClient(port: server.port) { $0.relays = [short] }
+        shortClient.start()
+        #expect(shortClient.relayServers.isEmpty)
+        #expect(shortClient.lines(.status).contains { $0.text.contains("token web is shorter than 16 characters") })
+        await shortClient.shutdown()
     }
 
     // MARK: Config

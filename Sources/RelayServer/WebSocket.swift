@@ -47,6 +47,15 @@ final class RelayConnection: Sendable {
         channel.writeAndFlush(WebSocketFrame(fin: true, opcode: .text, data: buffer), promise: nil)
     }
 
+    /// Sends one message of a sync snapshot. Snapshot messages do not count toward the
+    /// outbound limit: a big snapshot is sent once, all together, and a client that could
+    /// not take it in time would get the same snapshot again on every reconnect.
+    func sendSnapshot(_ text: String) {
+        let handler = self.handler
+        let buffer = ByteBuffer(string: text)
+        handler.eventLoop.execute { handler.value.writeSnapshot(buffer) }
+    }
+
     /// Starts the closing handshake with `code`; the connection ends shortly after.
     func close(_ code: RelayCloseCode, reason: String = "") {
         let handler = self.handler
@@ -82,6 +91,8 @@ final class RelayFrameHandler: ChannelDuplexHandler, RemovableChannelHandler {
     private var keepalive: RepeatedTask?
 
     private var pendingBytes = 0
+    /// Snapshot bytes still waiting to go out; they are not in `pendingBytes`.
+    private var pendingSnapshotBytes = 0
     private var overLimitTimer: Scheduled<Void>?
     private var closeTimer: Scheduled<Void>?
 
@@ -234,6 +245,17 @@ final class RelayFrameHandler: ChannelDuplexHandler, RemovableChannelHandler {
         checkOutbound(context: context)
     }
 
+    /// Writes a snapshot message outside the outbound limit. It is written from this handler,
+    /// so `write` does not count it.
+    func writeSnapshot(_ buffer: ByteBuffer) {
+        guard state == .open, let context else { return }
+        let frame = WebSocketFrame(fin: true, opcode: .text, data: buffer)
+        let size = frame.length
+        pendingSnapshotBytes += size
+        let bound = NIOLoopBound(self, eventLoop: context.eventLoop)
+        context.writeAndFlush(wrapOutboundOut(frame)).whenComplete { _ in bound.value.pendingSnapshotBytes -= size }
+    }
+
     private func wrote(_ size: Int) {
         pendingBytes -= size
         if pendingBytes <= limits.outboundLimit {
@@ -258,6 +280,13 @@ final class RelayFrameHandler: ChannelDuplexHandler, RemovableChannelHandler {
     private func fellBehind() {
         overLimitTimer = nil
         guard pendingBytes > limits.outboundLimit else { return }
+        // Live events wait behind a snapshot still going out; the grace period starts over
+        // once the snapshot is through.
+        if pendingSnapshotBytes > 0, pendingBytes <= limits.outboundLimit * 4, let context {
+            let bound = NIOLoopBound(self, eventLoop: context.eventLoop)
+            overLimitTimer = context.eventLoop.scheduleTask(in: limits.outboundGrace) { bound.value.fellBehind() }
+            return
+        }
         startClose(code: RelayCloseCode.tooSlow.rawValue, reason: "too far behind")
     }
 

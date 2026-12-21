@@ -81,21 +81,35 @@ extension RelaySettings {
     public static func generatedToken(at path: String) throws -> (token: String, created: Bool) {
         let manager = FileManager.default
         if let data = manager.contents(atPath: path) {
+            // A file others can read is made private before its token is used.
+            if let mode = (try? manager.attributesOfItem(atPath: path))?[.posixPermissions] as? NSNumber,
+               mode.intValue & 0o077 != 0 {
+                try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+            }
             let token = String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !token.isEmpty else { throw RelayError("\(path) is empty; delete it and swirc makes a new token") }
+            guard token.utf8.count >= minimumTokenLength else {
+                throw RelayError("the token in \(path) is shorter than \(minimumTokenLength) characters; delete the file and swirc makes a new one")
+            }
             return (token, false)
         }
         let directory = (path as NSString).deletingLastPathComponent
         try manager.createDirectory(atPath: directory, withIntermediateDirectories: true,
                                     attributes: [.posixPermissions: 0o700])
         let token = RelayTokens.generate()
-        // The directory is private, so the moment before the mode is set exposes nothing.
-        guard manager.createFile(atPath: path, contents: Data((token + "\n").utf8), attributes: [.posixPermissions: 0o600]) else {
+        // The directory may already exist and be readable by others, so the file is made
+        // private while it is still empty, and only then gets the token.
+        guard manager.createFile(atPath: path, contents: Data(), attributes: [.posixPermissions: 0o600]) else {
             throw RelayError("cannot write \(path)")
         }
         try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: path)
+        let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
+        defer { try? handle.close() }
+        try handle.write(contentsOf: Data((token + "\n").utf8))
         return (token, true)
     }
+
+    /// The shortest token a relay accepts, from any source.
+    public static let minimumTokenLength = 16
 }
 
 /// A relay failure with a message for the status window.
