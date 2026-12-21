@@ -142,28 +142,35 @@ enum LogReader {
     // MARK: Parsing
 
     /// Reads a line back. The formats are `HH:MM:SS <@nick> text`, `HH:MM:SS * nick text`,
-    /// `HH:MM:SS -nick- text` and `HH:MM:SS -!- text`, in local time on `day`. Anything else
+    /// `HH:MM:SS -nick- text` and `HH:MM:SS -!- text`, in local time on `day`. A line from
+    /// another day than its file's starts with its date: `YYYY-MM-DD HH:MM:SS`. Anything else
     /// comes back as an info line, so a damaged or hand-edited log still reads.
     static func parse(_ bytes: [UInt8], day: String, prefixes: Set<UInt8> = Set("~&@%+".utf8),
                       calendar: Calendar = .current) -> Parsed {
-        let dayBytes = Array(day.utf8)
+        var dayBytes = Array(day.utf8)[...]
+        var rest = bytes[...]
+        if bytes.count >= 11, bytes[10] == UInt8(ascii: " "), isDay(bytes[0..<10]) {
+            dayBytes = bytes[0..<10]
+            rest = bytes[11...]
+        }
         func number(_ slice: ArraySlice<UInt8>) -> Int { slice.reduce(0) { $0 * 10 + Int($1 - 0x30) } }
         var components = DateComponents()
         if isDay(dayBytes) {
-            components.year = number(dayBytes[0..<4])
-            components.month = number(dayBytes[5..<7])
-            components.day = number(dayBytes[8..<10])
+            let at = dayBytes.startIndex
+            components.year = number(dayBytes[at..<(at + 4)])
+            components.month = number(dayBytes[(at + 5)..<(at + 7)])
+            components.day = number(dayBytes[(at + 8)..<(at + 10)])
         }
         components.hour = 0
         components.minute = 0
         components.second = 0
-        var rest = bytes[...]
-        if bytes.count >= 9, bytes[2] == UInt8(ascii: ":"), bytes[5] == UInt8(ascii: ":"), bytes[8] == UInt8(ascii: " "),
-           [0, 1, 3, 4, 6, 7].allSatisfy({ (0x30...0x39).contains(bytes[$0]) }) {
-            components.hour = number(bytes[0..<2])
-            components.minute = number(bytes[3..<5])
-            components.second = number(bytes[6..<8])
-            rest = bytes[9...]
+        let at = rest.startIndex
+        if rest.count >= 9, rest[at + 2] == UInt8(ascii: ":"), rest[at + 5] == UInt8(ascii: ":"), rest[at + 8] == UInt8(ascii: " "),
+           [0, 1, 3, 4, 6, 7].allSatisfy({ (0x30...0x39).contains(rest[at + $0]) }) {
+            components.hour = number(rest[at..<(at + 2)])
+            components.minute = number(rest[(at + 3)..<(at + 5)])
+            components.second = number(rest[(at + 6)..<(at + 8)])
+            rest = rest[(at + 9)...]
         }
         let time = calendar.date(from: components) ?? Date(timeIntervalSince1970: 0)
 

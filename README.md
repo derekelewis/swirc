@@ -375,7 +375,9 @@ covers what the window can scroll back to (`scrollback_lines`), not the log file
 
 Logs go to `<logging.directory>/<server>/<channel or nick>/<YYYY-MM-DD>.log`. Server messages
 go to `<server>/@server/` and the status window to `@status/`. Folders are created readable
-only by you.
+only by you. A line goes in the file of the day it arrived. One from another day, such as a
+bouncer's backlog or a message sent just before midnight that arrives after it, is written
+with its date: `2026-12-20 23:59:58 <alice> night`.
 
 Control characters in messages are written as visible symbols (an escape is written as `␛`),
 so reading a log with `cat`, `tail` or `grep` can't run escape sequences someone sent you.

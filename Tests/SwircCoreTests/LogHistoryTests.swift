@@ -327,6 +327,76 @@ import Testing
         #expect(await web.response(to: 6)?["error"]?["code"] == .string("bad_request"))
     }
 
+    /// Lines dated another day than the one they arrived on (a bouncer's backlog, a clock off
+    /// around midnight, a time tag far in the future) go in the file of the day they arrived,
+    /// with their date, so the files stay in arrival order and history neither repeats lines
+    /// still in memory nor skips any.
+    @Test func linesFromAnotherDayKeepHistoryInOrder() async throws {
+        let server = try await TestIRCServer.start()
+        defer { await server.stop() }
+        let logs = temporaryDirectory()
+        defer { try? FileManager.default.removeItem(atPath: logs) }
+        let folder = logs + "/test/#a"
+        let arrival = Date()
+        let today = LogWriter.day(arrival)
+        let yesterday = LogWriter.day(arrival.addingTimeInterval(-86_400))
+        try seed(folder, [yesterday: ["22:00:00 <bob> y1", "22:00:01 <bob> y2"], today: ["00:00:00 <bob> t1"]])
+        let (client, _) = makeLoggingClient(port: server.port, logs: logs) { $0.logging.backfillLines = 1 }
+        defer { await client.shutdown() }
+        client.environment.now = { arrival }
+        client.start()
+        #expect(await eventually { client.servers["test"]?.channel("#a")?.joined == true })
+        #expect(client.lines(a).first?.text == "t1")
+
+        // Backlog from last night, then a time tag from far in the future, then a live line.
+        let lastNight = try #require(Calendar.current.date(from: DateComponents(
+            year: Int(yesterday.prefix(4)), month: Int(yesterday.dropFirst(5).prefix(2)),
+            day: Int(yesterday.suffix(2)), hour: 23, minute: 59, second: 58)))
+        let farFuture = try #require(Calendar.current.date(from: DateComponents(year: 9999, month: 12, day: 31, hour: 12)))
+        client.addLine(a, kind: .message, nick: "bob", text: "late", time: lastNight)
+        client.addLine(a, kind: .message, nick: "bob", text: "from the future", time: farFuture)
+        client.addLine(a, kind: .message, nick: "bob", text: "live", time: arrival)
+
+        #expect(LogReader.days(in: folder) == [yesterday, today])
+        let written = try String(contentsOfFile: "\(folder)/\(today).log", encoding: .utf8)
+        #expect(written.contains("\n\(yesterday) 23:59:58 <bob> late\n"))
+        #expect(written.contains("\n9999-12-31 12:00:00 <bob> from the future\n"))
+        let late = try #require(LogReader.read(folder: folder, before: nil, limit: 3).entries.first)
+        #expect(LogReader.parse(late.bytes, day: late.position.day).time == lastNight)
+
+        // Memory holds t1 (replayed), the join lines, then the three new lines; the logs before
+        // it are yesterday's, each once.
+        let buffer = try #require(client.buffers[a])
+        let expected = ["y1", "y2"] + buffer.lines.elements.map(\.text)
+        #expect(expected.filter { $0 == "late" }.count == 1)
+        var page = try client.relayHistory(bid: buffer.bid, before: nil, limit: 500).get()
+        #expect(page.lines.map(\.text) == expected && !page.more)
+        var collected: [String] = []
+        var before: RelayHistoryStart?
+        repeat {
+            page = try client.relayHistory(bid: buffer.bid, before: before, limit: 2).get()
+            collected = page.lines.map(\.text) + collected
+            if let cursor = page.cursor {
+                before = .cursor(cursor)
+            } else if page.more, let id = page.lines.first?.id {
+                before = .line(id)
+            }
+        } while page.more
+        #expect(collected == expected)
+
+        // After a restart, replay brings them back in the order they arrived, with their dates.
+        await client.shutdown()
+        let (again, _) = makeLoggingClient(port: server.port, logs: logs) { $0.logging.backfillLines = 50 }
+        defer { await again.shutdown() }
+        again.environment.now = { arrival }
+        again.start()
+        #expect(await eventually { again.servers["test"]?.channel("#a")?.joined == true })
+        let replayed = again.lines(a).filter(\.replayed)
+        #expect(replayed.map(\.text).filter { ["y2", "t1", "late", "from the future", "live"].contains($0) }
+            == ["y2", "t1", "late", "from the future", "live"])
+        #expect(replayed.first { $0.text == "late" }?.time == lastNight)
+    }
+
     /// A query renamed by a nick change keeps its lines, but they are in the old nick's logs,
     /// so history stops at memory rather than read another conversation's file.
     @Test func renamedQueriesStopAtMemory() async throws {

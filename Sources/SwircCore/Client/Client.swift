@@ -401,7 +401,7 @@ public final class Client {
         if let server = id.server, let state = servers[server], !state.config.log {
             // Logging is off for this server.
         } else {
-            line.logPosition = logger?.write(line, buffer: id, name: buffer.name)
+            line.logPosition = logger?.write(line, buffer: id, name: buffer.name, arrived: environment.now())
             reportLogErrors()
         }
 

@@ -31,7 +31,7 @@ final class LogWriter {
 
     var openFileCount: Int { handles.count }
 
-    /// The file a line for `buffer` on `date` goes to; nil for buffers that are not logged.
+    /// The file a line for `buffer` arriving on `date` goes to; nil for buffers that are not logged.
     func path(for buffer: BufferID, name: String, date: Date) -> String? {
         folder(for: buffer).map { "\($0)/\(Self.day(date)).log" }
     }
@@ -58,7 +58,7 @@ final class LogWriter {
         return folder
     }
 
-    /// The day file a line from `date` goes to, without `.log`.
+    /// The day file of `date`, without `.log`.
     nonisolated static func day(_ date: Date) -> String {
         Client.formatTime(date, format: "%Y-%m-%d")
     }
@@ -74,8 +74,11 @@ final class LogWriter {
         return String(cleaned.prefix(120))
     }
 
-    func format(_ line: Line) -> String {
-        let time = Client.formatTime(line.time, format: "%H:%M:%S")
+    /// The line as written to the file for `day`. A line from another day is written with its
+    /// date, so that it reads back with the right time.
+    func format(_ line: Line, day: String? = nil) -> String {
+        let sameDay = day.map { Self.day(line.time) == $0 } ?? true
+        let time = Client.formatTime(line.time, format: sameDay ? "%H:%M:%S" : "%Y-%m-%d %H:%M:%S")
         let text = stripFormatting ? IRCFormatting.strip(line.text) : line.text
         let nick = (line.prefix) + (line.nick ?? "")
         let formatted: String
@@ -119,15 +122,21 @@ final class LogWriter {
         return String(out)
     }
 
-    /// Appends a line to its day file. Returns where it went, so that history can page into
-    /// the logs from it; nil if it was not written.
+    /// Appends a line to the file of the day it arrived, `arrived`. Returns where it went, so
+    /// that history can page into the logs from it; nil if it was not written.
+    ///
+    /// The day the line arrived, not the one its time says: a bouncer's backlog, a server clock
+    /// that is off around midnight, or a time tag far in the future would otherwise add lines
+    /// to an earlier or later file than the lines before them. With every file in arrival order,
+    /// reading the files backwards gives lines in the order swirc got them, so history pages
+    /// neither repeat nor skip lines that are still in memory.
     @discardableResult
-    func write(_ line: Line, buffer: BufferID, name: String) -> LogPosition? {
+    func write(_ line: Line, buffer: BufferID, name: String, arrived: Date = Date()) -> LogPosition? {
         guard let folder = folder(for: buffer) else { return nil }
-        let day = Self.day(line.time)
+        let day = Self.day(arrived)
         let path = "\(folder)/\(day).log"
         guard let (handle, offset) = handle(for: path) else { return nil }
-        let data = Data((format(line) + "\n").utf8)
+        let data = Data((format(line, day: day) + "\n").utf8)
         defer { sweep() }
         do {
             try handle.write(contentsOf: data)
