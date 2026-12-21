@@ -24,7 +24,7 @@ extension Client {
         case .session(let sessionEvent):
             handle(sessionEvent, server: server)
         }
-        environment.requestRender()
+        requestRender()
     }
 
     func handleDisconnect(_ server: ServerState, reason: String, reconnectIn: Duration?) {

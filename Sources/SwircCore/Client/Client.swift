@@ -1,6 +1,7 @@
 import Foundation
 import IRCNetwork
 import IRCProtocol
+import RelayProtocol
 import TerminalUI
 #if canImport(Darwin)
 import Darwin
@@ -49,6 +50,20 @@ public final class Client {
     var paneLayouts: [PaneLayout] = []
     var nextWindowID = 1
     var lineSequence = 0
+    /// The next buffer's `bid`.
+    var nextBufferID = 1
+    /// Relay front-ends listening for changes; nil while none are.
+    var eventHub: CoreEventHub?
+    /// Set while a relay front-end's command runs; the TUI's commands run without one.
+    var commandContext: CommandContext?
+    /// What each relay front-end says the user is doing there, by its client id.
+    var frontEndPresence: [Int: FrontEndPresence] = [:]
+    /// When the user last pressed a key, pasted or used the mouse in the terminal.
+    var lastInputTime: Date?
+    /// Windows shown in a pane when activity was last brought up to date.
+    var shownWindowIDs: Set<Int> = []
+    /// A pending save of read markers to state.json.
+    var stateSaveTask: Task<Void, Never>?
 
     var editor = LineEditor()
     var completion: CompletionState?
@@ -99,6 +114,7 @@ public final class Client {
             windows.append(window)
         }
 
+        noteVisibleWindows()
         info(.status, "swirc \(swircVersion). Type /help for commands; Alt-1..9 switch windows; /quit exits.")
         for warning in config.warnings { error(.status, warning) }
         if config.servers.isEmpty {
@@ -109,7 +125,7 @@ public final class Client {
             let server = addServer(serverConfig)
             if serverConfig.autoconnect && autoconnect { connect(server) }
         }
-        environment.requestRender()
+        requestRender()
     }
 
     @discardableResult
@@ -118,6 +134,8 @@ public final class Client {
         let server = ServerState(config: serverConfig, nick: identity.nick)
         servers[serverConfig.name] = server
         if !serverOrder.contains(serverConfig.name) { serverOrder.append(serverConfig.name) }
+        // Front-ends hear of the server before its buffer.
+        noteServerChange(server)
         _ = ensureBuffer(.server(serverConfig.name), name: serverConfig.name)
         if statusWindow.server == nil { statusWindow.server = serverConfig.name }
         server.rejoin = serverConfig.autojoin
@@ -153,6 +171,7 @@ public final class Client {
             server.connection?.shutdown()
         }
         logger?.closeAll()
+        saveReadMarkersNow()
     }
 
     // MARK: Windows
@@ -222,8 +241,10 @@ public final class Client {
         }
         window.activity = .none
         completion = nil
+        noteVisibleWindows()
+        markVisibleBuffersRead()
         requestModesForVisibleChannels()
-        environment.requestRender()
+        requestRender()
     }
 
     func focusWindow(number: Int) {
@@ -258,7 +279,8 @@ public final class Client {
                 rehomed.append(id)
             }
         }
-        environment.requestRender()
+        noteVisibleWindows()
+        requestRender()
         return rehomed
     }
 
@@ -267,8 +289,13 @@ public final class Client {
     @discardableResult
     func ensureBuffer(_ id: BufferID, name: String) -> Buffer {
         if let buffer = buffers[id] { return buffer }
-        let buffer = Buffer(id: id, name: name, capacity: config.ui.scrollbackLines)
+        // Every line so far is older than the buffer, so its marker starts after them. The time
+        // read up to comes from the last run, for lines replayed from the logs.
+        let buffer = Buffer(id: id, bid: nextBufferID, name: name, capacity: config.ui.scrollbackLines,
+                            readSeq: lineSequence, readTime: state.readMarkers[id.description])
+        nextBufferID += 1
         buffers[id] = buffer
+        noteBufferChange(buffer)
         ensureWindow(for: id)
         // Configured windows pick up matching buffers as they appear.
         for window in windows where window.activeTarget == nil && window.contains(id, displayName: name) && (id.acceptsMessages || id.isList) {
@@ -278,7 +305,7 @@ public final class Client {
     }
 
     func removeBuffer(_ id: BufferID) {
-        buffers.removeValue(forKey: id)
+        if let removed = buffers.removeValue(forKey: id) { noteBufferClosed(removed.bid) }
         for window in windows {
             window.buffers.removeAll { $0 == id }
             if window.activeTarget == id { window.activeTarget = windowTargets(window).first }
@@ -292,9 +319,12 @@ public final class Client {
     /// Renames a buffer in place (a query whose nick changed).
     func renameBuffer(_ old: BufferID, to new: BufferID, name: String) {
         guard let buffer = buffers.removeValue(forKey: old), buffers[new] == nil else { return }
-        let renamed = Buffer(id: new, name: name, capacity: buffer.lines.capacity)
+        let renamed = Buffer(id: new, bid: buffer.bid, name: name, capacity: buffer.lines.capacity,
+                             readSeq: buffer.readSeq, readTime: buffer.readTime)
         renamed.lines = buffer.lines
+        renamed.unread = buffer.unread
         buffers[new] = renamed
+        noteBufferChange(renamed)
         for window in windows {
             if let i = window.buffers.firstIndex(of: old) { window.buffers[i] = new }
             if window.activeTarget == old { window.activeTarget = new }
@@ -340,9 +370,13 @@ public final class Client {
         let buffer = ensureBuffer(id, name: bufferName ?? defaultName(for: id))
         lineSequence += 1
         let when = time ?? environment.now()
+        let level: Activity = own ? .none : (activity ?? Self.defaultActivity(kind: kind, highlight: highlight, own: own))
         let line = Line(seq: lineSequence, time: when, timestamp: timestamp(when), kind: kind, nick: nick, prefix: prefix,
-                        text: text, highlight: highlight, own: own, source: id, label: label(for: id))
+                        text: text, highlight: highlight, own: own, source: id, label: label(for: id), level: level)
         buffer.lines.append(line)
+        // A new line is always after the read marker.
+        buffer.unread.add(level.relayLevel)
+        if eventHub != nil { emit(.line(relayLine(line, bid: buffer.bid))) }
         if let server = id.server, let state = servers[server], !state.config.log {
             // Logging is off for this server.
         } else {
@@ -350,7 +384,6 @@ public final class Client {
             reportLogErrors()
         }
 
-        let level = activity ?? Self.defaultActivity(kind: kind, highlight: highlight, own: own)
         for window in windows(containing: id) {
             window.lines.append(line)
             if window.scrollOffset > 0 {
@@ -364,7 +397,7 @@ public final class Client {
                 window.activity = level
             }
         }
-        environment.requestRender()
+        requestRender()
     }
 
     nonisolated static func defaultActivity(kind: LineKind, highlight: Bool, own: Bool) -> Activity {
@@ -412,12 +445,16 @@ public final class Client {
 
     // MARK: Context
 
-    /// The buffer typed text goes to in the focused window.
-    var currentTarget: BufferID? { focusedWindow.activeTarget }
+    /// The buffer typed text goes to: the relay command's buffer, or the focused window's target.
+    var currentTarget: BufferID? {
+        if let commandContext { return commandContext.target }
+        return focusedWindow.activeTarget
+    }
 
-    /// The server commands apply to in the focused window.
+    /// The server commands apply to: the relay command's, or the focused window's.
     var currentServer: ServerState? {
         if let server = currentTarget?.server, let state = servers[server] { return state }
+        if commandContext != nil { return serverOrder.first.flatMap { servers[$0] } }
         if let name = focusedWindow.server, let state = servers[name] { return state }
         for id in focusedWindow.buffers { if let s = id.server, let state = servers[s] { return state } }
         return serverOrder.first.flatMap { servers[$0] }

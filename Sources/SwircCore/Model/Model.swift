@@ -1,5 +1,6 @@
 import Foundation
 import IRCProtocol
+import RelayProtocol
 
 /// A fixed-capacity buffer that drops its oldest elements. Storage grows as elements arrive,
 /// so a window with a large `scrollback_lines` and little history costs little memory.
@@ -139,6 +140,8 @@ final class Line {
     let isLastlog: Bool
     /// Marks what a /lastlog search found in this line.
     let matcher: TextMatcher?
+    /// The attention the line asks for, which unread counts and window activity follow.
+    let level: Activity
     /// Whether to show the source label, fixed when /lastlog copied the line from another
     /// window. Nil means the window decides.
     let labelOverride: Bool?
@@ -150,7 +153,7 @@ final class Line {
 
     init(seq: Int, time: Date, timestamp: String, kind: LineKind, nick: String?, prefix: String, text: String,
          highlight: Bool, own: Bool, source: BufferID, label: String, isLastlog: Bool = false,
-         matcher: TextMatcher? = nil, labelOverride: Bool? = nil) {
+         matcher: TextMatcher? = nil, labelOverride: Bool? = nil, level: Activity = .none) {
         self.seq = seq
         self.time = time
         self.timestamp = timestamp
@@ -165,6 +168,7 @@ final class Line {
         self.isLastlog = isLastlog
         self.matcher = matcher
         self.labelOverride = labelOverride
+        self.level = level
     }
 
     /// A copy for /lastlog output that keeps the original's time and look.
@@ -177,14 +181,28 @@ final class Line {
 
 final class Buffer {
     let id: BufferID
+    /// Given at creation and kept when a query is renamed; relay front-ends know buffers by it.
+    let bid: Int
     var name: String
     var lines: Ring<Line>
+    /// The read marker: lines with a higher sequence number are unread. It only moves forward.
+    var readSeq: Int
+    /// When the newest read line was sent, saved across restarts by buffer key.
+    var readTime: Date?
+    /// Lines after the read marker, by level.
+    var unread = Relay.Unread()
 
-    init(id: BufferID, name: String, capacity: Int) {
+    init(id: BufferID, bid: Int, name: String, capacity: Int, readSeq: Int = 0, readTime: Date? = nil) {
         self.id = id
+        self.bid = bid
         self.name = name
         self.lines = Ring(capacity: capacity)
+        self.readSeq = readSeq
+        self.readTime = readTime
     }
+
+    /// The sequence number of the newest line, or 0 for an empty buffer.
+    var lastSeq: Int { lines.last?.seq ?? 0 }
 }
 
 /// `kind:server/name` patterns used by configured windows.
@@ -326,12 +344,18 @@ final class ChannelState {
     /// MODE was asked for since the last join.
     var modesRequested = false
     private var sortedCache: [Member]?
+    /// Counts member list changes, so relay front-ends hear about them. Every change to
+    /// `members` calls `invalidateSort()`, which the nick list needs anyway.
+    private(set) var membersVersion = 0
 
     init(name: String) {
         self.name = name
     }
 
-    func invalidateSort() { sortedCache = nil }
+    func invalidateSort() {
+        sortedCache = nil
+        membersVersion &+= 1
+    }
 
     func sortedMembers(isupport: ISupport) -> [Member] {
         if let sortedCache { return sortedCache }
@@ -354,11 +378,21 @@ struct ListEntry {
     var searchText: String
 }
 
-/// State of the /LIST browser for one server.
+/// A filter and order over a server's channel list.
+struct ListQuery: Equatable {
+    var filter = ""
+    var minUsers = 0
+    var maxUsers: Int?
+    var sort: ChannelListState.Sort = .users
+}
+
+/// The channel list of one server, and the TUI's /LIST browser over it. Relay front-ends
+/// query the entries with `indices(matching:)`, which leaves the browser as it is.
 final class ChannelListState {
     enum Sort: String { case users, name }
     var entries: [ListEntry] = []
     var receiving = false
+    // The TUI browser's own state.
     var sort: Sort = .users
     var filter = ""
     var minUsers = 0
@@ -383,23 +417,31 @@ final class ChannelListState {
         dirty = true
     }
 
-    /// Indices into `entries` after filtering and sorting.
-    func visibleEntries() -> [Int] {
-        guard dirty else { return view }
-        let needle = filter.lowercased()
+    /// The TUI browser's filter and order.
+    var browserQuery: ListQuery { ListQuery(filter: filter, minUsers: minUsers, maxUsers: maxUsers, sort: sort) }
+
+    /// Indices into `entries` that match `query`, in its order. Changes nothing.
+    func indices(matching query: ListQuery) -> [Int] {
+        let needle = query.filter.lowercased()
         var indices = entries.indices.filter { i in
             let e = entries[i]
-            if e.users < minUsers { return false }
-            if let maxUsers, e.users > maxUsers { return false }
+            if e.users < query.minUsers { return false }
+            if let maxUsers = query.maxUsers, e.users > maxUsers { return false }
             return needle.isEmpty || e.searchText.contains(needle)
         }
-        switch sort {
+        switch query.sort {
         case .users:
             indices.sort { entries[$0].users != entries[$1].users ? entries[$0].users > entries[$1].users : entries[$0].name.lowercased() < entries[$1].name.lowercased() }
         case .name:
             indices.sort { entries[$0].name.lowercased() < entries[$1].name.lowercased() }
         }
-        view = indices
+        return indices
+    }
+
+    /// Indices into `entries` after the TUI browser's filtering and sorting.
+    func visibleEntries() -> [Int] {
+        guard dirty else { return view }
+        view = indices(matching: browserQuery)
         dirty = false
         selected = min(selected, max(0, view.count - 1))
         return view

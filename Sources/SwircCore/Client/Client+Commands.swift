@@ -54,10 +54,10 @@ extension Client {
 
     static var commandNames: [String] { commandHelp.flatMap(\.names).sorted() }
 
-    /// Where command output goes in the focused window.
+    /// Where command output goes: the target, or the server or status buffer when there is none.
     var outputBuffer: BufferID {
         if let target = currentTarget, !target.isList { return target }
-        if focusedWindow.isStatus { return .status }
+        if commandContext == nil, focusedWindow.isStatus { return .status }
         if let server = currentServer { return .server(server.name) }
         return .status
     }
@@ -128,6 +128,7 @@ extension Client {
         body = body.dropFirst(name.count)
         let args = String(body.drop { $0 == " " })
         let words = args.split(separator: " ").map(String.init)
+        if Self.terminalOnlyCommands.contains(name), refuseIfTerminalOnly(name) { return }
         let server = explicitServer ?? currentServer
         let out = outputBuffer
 
@@ -183,6 +184,7 @@ extension Client {
         case "join", "j":
             let here = words.first?.lowercased() == "-here"
             let joinWords = here ? Array(words.dropFirst()) : words
+            if here, refuseIfTerminalOnly("join -here") { return }
             guard let server = needServer(), let first = joinWords.first else { error(out, "Usage: /join [-here] #channel [key]"); return }
             if here, focusedWindow.isStatus {
                 error(out, "The status window's contents are fixed; /join -here works in other windows (make one with /window new).")
@@ -219,11 +221,17 @@ extension Client {
             }
             if names.count == 1, let channel = server.channel(names[0]), channel.joined,
                let window = windows(containing: channelID(server, names[0])).first {
-                window.activeTarget = channelID(server, names[0])
-                focus(window)
+                // Joined already: the TUI goes there; a front-end has nothing to do.
+                if !isFrontEndCommand {
+                    window.activeTarget = channelID(server, names[0])
+                    focus(window)
+                }
                 return
             }
-            pendingJoinFocus = (server.name, Set(names.map { server.fold($0) }))
+            // The TUI's focus follows its own /join, never a front-end's.
+            if !isFrontEndCommand {
+                pendingJoinFocus = (server.name, Set(names.map { server.fold($0) }))
+            }
             for (i, n) in names.enumerated() where i < keys.count {
                 server.channels[server.fold(n)]?.key = keys[i]
             }
@@ -231,7 +239,11 @@ extension Client {
                                       : IRCMessage("JOIN", names.joined(separator: ","), keys.joined(separator: ",")))
         case "part", "leave":
             if case .query? = currentTarget, words.first.map({ server?.isupport.isChannel($0) != true }) ?? true {
-                closeFocusedWindow()
+                if isFrontEndCommand, let target = currentTarget {
+                    closeBuffer(target)
+                } else {
+                    closeFocusedWindow()
+                }
                 return
             }
             guard let (server, channel) = needChannel(words.first) else { return }
@@ -259,7 +271,7 @@ extension Client {
             guard let server = needServer(), let nick = words.first else { error(out, "Usage: /query <nick> [text]"); return }
             let id = queryID(server, nick)
             ensureBuffer(id, name: nick)
-            if let window = windows(containing: id).first {
+            if !isFrontEndCommand, let window = windows(containing: id).first {
                 window.activeTarget = id
                 focus(window)
             }
@@ -525,7 +537,7 @@ extension Client {
         serverConfig.autoconnect = false
         let server = addServer(serverConfig)
         server.rejoin = []
-        if let window = windows.first(where: { $0.isStatus }) { window.server = serverName }
+        if !isFrontEndCommand, let window = windows.first(where: { $0.isStatus }) { window.server = serverName }
         connect(server)
     }
 
@@ -542,22 +554,33 @@ extension Client {
     func commandList(_ words: [String]) {
         guard let server = currentServer else { error(outputBuffer, "No server. Use /connect first."); return }
         let list = server.channelList
+        var query = ListQuery(sort: list.sort)
         var filter: [String] = []
         var cached = false
         var i = 0
-        list.minUsers = 0
-        list.maxUsers = nil
         while i < words.count {
             switch words[i] {
-            case "-min": if i + 1 < words.count { list.minUsers = Int(words[i + 1]) ?? 0; i += 1 }
-            case "-max": if i + 1 < words.count { list.maxUsers = Int(words[i + 1]); i += 1 }
-            case "-sort": if i + 1 < words.count { list.sort = ChannelListState.Sort(rawValue: words[i + 1].lowercased()) ?? .users; i += 1 }
+            case "-min": if i + 1 < words.count { query.minUsers = Int(words[i + 1]) ?? 0; i += 1 }
+            case "-max": if i + 1 < words.count { query.maxUsers = Int(words[i + 1]); i += 1 }
+            case "-sort": if i + 1 < words.count { query.sort = ChannelListState.Sort(rawValue: words[i + 1].lowercased()) ?? .users; i += 1 }
             case "-cached": cached = true
             default: filter.append(words[i])
             }
             i += 1
         }
-        list.filter = filter.joined(separator: " ")
+        query.filter = filter.joined(separator: " ")
+        let fetch = !cached || list.entries.isEmpty
+        if isFrontEndCommand {
+            // Front-ends browse the list with their own queries; the TUI's browser stays as it is.
+            if fetch { fetchChannelList(server, minUsers: query.minUsers) }
+            info(outputBuffer, fetch ? "Getting the channel list of \(server.name)"
+                                     : "The channel list of \(server.name) has \(list.entries.count) channels")
+            return
+        }
+        list.minUsers = query.minUsers
+        list.maxUsers = query.maxUsers
+        list.sort = query.sort
+        list.filter = query.filter
         list.markDirty()
         let id = BufferID.channelList(server: server.name)
         ensureBuffer(id, name: "list:\(server.name)")
@@ -566,14 +589,19 @@ extension Client {
             focus(window)
         }
         editor.setText(list.filter)
-        if !cached || list.entries.isEmpty {
-            list.reset()
-            list.receiving = true
-            if list.minUsers > 0, server.isupport.listExtensions.contains("U") {
-                send(server, IRCMessage("LIST", ">\(list.minUsers - 1)"))
-            } else {
-                send(server, IRCMessage("LIST"))
-            }
+        if fetch { fetchChannelList(server, minUsers: list.minUsers) }
+    }
+
+    /// Asks the server for its channel list, replacing what was there. With a minimum user
+    /// count and ELIST U, the server leaves out smaller channels.
+    func fetchChannelList(_ server: ServerState, minUsers: Int) {
+        let list = server.channelList
+        list.reset()
+        list.receiving = true
+        if minUsers > 0, server.isupport.listExtensions.contains("U") {
+            send(server, IRCMessage("LIST", ">\(minUsers - 1)"))
+        } else {
+            send(server, IRCMessage("LIST"))
         }
     }
 
@@ -700,7 +728,7 @@ extension Client {
         default:
             error(out, "Usage: /window new|close|add|remove|name|list|goto|move|show|hide|only|next|prev|nicklist|target")
         }
-        environment.requestRender()
+        requestRender()
     }
 
     /// Makes `window` show a channel from now on, as `/window add channel:server/#name` does,
