@@ -134,10 +134,15 @@ struct RelayTestClient: Sendable {
 
     /// The next text message, parsed; nil at a close frame, the end or the timeout.
     func message(timeout: Duration = .seconds(5)) async -> JSONValue? {
+        await text(timeout: timeout).flatMap(JSONValue.parse)
+    }
+
+    /// The next text message as it was sent; nil at a close frame, the end or the timeout.
+    func text(timeout: Duration = .seconds(5)) async -> String? {
         while let frame = await nextFrame(timeout: timeout) {
             switch frame.opcode {
             case .text:
-                return JSONValue.parse(String(buffer: frame.unmaskedData))
+                return String(buffer: frame.unmaskedData)
             case .connectionClose:
                 // Left for closeCode() to read.
                 inbox.withLockedValue { $0.cursor -= 1 }
