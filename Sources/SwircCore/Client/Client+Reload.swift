@@ -62,7 +62,7 @@ extension Client {
         }
 
         if new.relays != old.relays {
-            changes.append("Relay changes take effect when swirc restarts")
+            changes += reloadRelays(from: old.relays)
         }
 
         let newNotify = notifyNicks

@@ -3,6 +3,7 @@ import NIOConcurrencyHelpers
 import NIOCore
 import NIOHTTP1
 import NIOPosix
+import NIOSSL
 import NIOWebSocket
 import RelayServer
 
@@ -20,12 +21,31 @@ struct RelayTestClient: Sendable {
 
     struct UpgradeFailed: Error {}
 
+    /// Where a test front-end connects.
+    enum Endpoint: Sendable {
+        case unix(String)
+        case tcp(host: String, port: Int)
+        /// TLS with no certificate checks: the tests use a self-signed certificate.
+        case tls(host: String, port: Int)
+    }
+
     /// Connects and upgrades. `answerPings` false plays a client whose network went away.
     static func connect(path: String, subprotocol: String = "swirc.v1", answerPings: Bool = true) async throws -> RelayTestClient {
+        try await connect(to: .unix(path), subprotocol: subprotocol, answerPings: answerPings)
+    }
+
+    static func connect(to endpoint: Endpoint, subprotocol: String = "swirc.v1", origin: String? = nil,
+                        answerPings: Bool = true) async throws -> RelayTestClient {
         let inbox = NIOLockedValueBox(Inbox())
         let upgraded = MultiThreadedEventLoopGroup.singleton.next().makePromise(of: Void.self)
-        let channel = try await ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
-            .channelInitializer { channel in
+        var tlsContext: NIOSSLContext?
+        if case .tls = endpoint {
+            var configuration = TLSConfiguration.makeClientConfiguration()
+            configuration.certificateVerification = .none
+            tlsContext = try NIOSSLContext(configuration: configuration)
+        }
+        let bootstrap = ClientBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .channelInitializer { [tlsContext] channel in
                 let upgrader = NIOWebSocketClientUpgrader(maxFrameSize: 1 << 24, automaticErrorHandling: false) { channel, _ in
                     channel.eventLoop.makeCompletedFuture {
                         channel.pipeline.syncOperations.removeHandler(name: "upgrade-watcher", promise: nil)
@@ -34,15 +54,23 @@ struct RelayTestClient: Sendable {
                     }
                 }
                 return channel.eventLoop.makeCompletedFuture {
+                    if let tlsContext {
+                        try channel.pipeline.syncOperations.addHandler(NIOSSLClientHandler(context: tlsContext, serverHostname: nil))
+                    }
                     try channel.pipeline.syncOperations.addHTTPClientHandlers(
                         withClientUpgrade: (upgraders: [upgrader], completionHandler: { _ in })
                     )
                     try channel.pipeline.syncOperations.addHandler(UpgradeFailureWatcher(promise: upgraded), name: "upgrade-watcher")
                 }
             }
-            .connect(unixDomainSocketPath: path).get()
+        let channel: any Channel
+        switch endpoint {
+        case .unix(let path): channel = try await bootstrap.connect(unixDomainSocketPath: path).get()
+        case .tcp(let host, let port), .tls(let host, let port): channel = try await bootstrap.connect(host: host, port: port).get()
+        }
         var headers = HTTPHeaders([("Host", "localhost"), ("Content-Length", "0")])
         if !subprotocol.isEmpty { headers.add(name: "Sec-WebSocket-Protocol", value: subprotocol) }
+        if let origin { headers.add(name: "Origin", value: origin) }
         channel.write(HTTPClientRequestPart.head(HTTPRequestHead(version: .http1_1, method: .GET, uri: "/relay", headers: headers)), promise: nil)
         channel.writeAndFlush(HTTPClientRequestPart.end(nil), promise: nil)
         let timeout = channel.eventLoop.scheduleTask(in: .seconds(5)) { upgraded.fail(UpgradeFailed()) }
@@ -58,7 +86,11 @@ struct RelayTestClient: Sendable {
 
     /// Connects, reads hello, logs in and syncs. Returns the client and the hello message.
     static func attach(path: String, token: String, sync: String = #"{"id":2,"type":"sync"}"#) async throws -> (RelayTestClient, JSONValue) {
-        let client = try await connect(path: path)
+        try await attach(to: .unix(path), token: token, sync: sync)
+    }
+
+    static func attach(to endpoint: Endpoint, token: String, sync: String = #"{"id":2,"type":"sync"}"#) async throws -> (RelayTestClient, JSONValue) {
+        let client = try await connect(to: endpoint)
         guard let hello = await client.message() else { throw UpgradeFailed() }
         client.send(#"{"id":1,"type":"auth","token":"\#(token)","client":{"name":"test-web","version":"1.0"}}"#)
         guard await client.response(to: 1)?["ok"] == .bool(true) else { throw UpgradeFailed() }

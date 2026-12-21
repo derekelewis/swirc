@@ -18,6 +18,8 @@ final class RelaySession {
 
     private(set) var state = State.awaitingAuth
     private(set) var tokenName: String?
+    /// What the token it logged in with allows; nil before login.
+    private(set) var scope: RelayScope?
     private(set) var clientName: String?
     private(set) var clientVersion: String?
     /// How the front-end wants message text, from its sync request.
@@ -83,6 +85,16 @@ final class RelaySession {
         connection.send(buffer)
     }
 
+    /// Whether this front-end's scope lets it see `event`. A notify token sees buffers and
+    /// read markers, never the lines in them.
+    func mayReceive(_ event: Relay.Event) -> Bool {
+        guard let scope, scope < .read else { return true }
+        switch event {
+        case .line, .members, .membersAdded, .membersRemoved, .membersChanged, .listProgress: return false
+        case .server, .serverRemoved, .windows, .buffer, .bufferClosed, .bufferRead: return true
+        }
+    }
+
     // MARK: Requests
 
     private func handle(_ text: String) {
@@ -102,6 +114,9 @@ final class RelaySession {
             guard type == "auth" else { return close(.authTimeout, reason: "the first request must be auth") }
             return authenticate(request)
         }
+        if let needed = Self.requiredScope[type], let scope, scope < needed {
+            return close(.forbidden, reason: "a \(scope.rawValue) token cannot use \(type)")
+        }
         do throws(RelayRequestError) {
             switch type {
             case "auth": throw RelayRequestError(code: "already_authenticated", message: "This connection is already logged in")
@@ -118,7 +133,18 @@ final class RelaySession {
         }
     }
 
+    /// The lowest scope that may send each request; requests not listed are open to every scope.
+    nonisolated static let requiredScope: [String: RelayScope] = [
+        "sync": .notify,
+        "history": .read,
+        "read.mark": .read,
+        "input": .full,
+    ]
+
     private func authenticate(_ request: Request) {
+        guard !server.loginsSuspended() else {
+            return close(.wrongToken, reason: "too many failed logins; try again later")
+        }
         guard case .string(let token)? = request.fields["token"], token.utf8.count <= 1024 else {
             server.loginFailed(self, reason: "no token")
             return close(.wrongToken, reason: "wrong token")
@@ -142,9 +168,10 @@ final class RelaySession {
         }
         authTimer?.cancel()
         tokenName = matched.name
+        scope = matched.scope
         state = .authenticated
         respond(request.id) { json in
-            json.string("scope", matched.scope)
+            json.string("scope", matched.scope.rawValue)
             json.int("clientId", self.id)
         }
         server.sessionAuthenticated(self)
@@ -177,7 +204,7 @@ final class RelaySession {
 
         // Live events start with this turn, so nothing can land between the snapshot and them.
         server.subscribeIfNeeded()
-        let snapshot = host.relaySnapshot(lines: lines, after: have)
+        let snapshot = host.relaySnapshot(lines: (scope ?? .notify) >= .read ? lines : 0, after: have)
         self.forms = forms
         for entry in snapshot.servers {
             if let text = Wire.event(.server(entry), forms: forms) { connection.sendSnapshot(text) }
@@ -186,7 +213,8 @@ final class RelaySession {
         for buffer in snapshot.buffers {
             if let text = Wire.event(.buffer(buffer), forms: forms) { connection.sendSnapshot(text) }
         }
-        for buffer in snapshot.buffers {
+        // A notify token gets buffer details and no lines.
+        for buffer in snapshot.buffers where (scope ?? .notify) >= .read {
             let bufferLines = snapshot.lines[buffer.bid] ?? []
             let gap = snapshot.gaps.contains(buffer.bid)
             // An empty catch-up says nothing new, unless older lines were dropped.

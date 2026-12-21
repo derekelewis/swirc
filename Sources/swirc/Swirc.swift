@@ -73,8 +73,13 @@ struct Swirc: AsyncParsableCommand {
                 print("  \(server.name): \(details)")
             }
             for relay in loaded.relays {
-                var details = relay.socket.map { "Unix socket \($0)" } ?? "no listener"
-                details += relay.tokens.isEmpty ? ", token made at first start" : ", tokens \(relay.tokens.map(\.name).joined(separator: ", "))"
+                var listeners = relay.socket.map { ["Unix socket \($0)"] } ?? []
+                listeners += relay.listen.map { "\(relay.tlsCertificate == nil ? "ws" : "wss")://\($0)" }
+                var details = listeners.joined(separator: ", ")
+                details += relay.tokens.isEmpty
+                    ? ", token made at first start"
+                    : ", tokens " + relay.tokens.map { "\($0.name) (\($0.scope.rawValue))" }.joined(separator: ", ")
+                if !relay.allowedOrigins.isEmpty { details += ", origins \(relay.allowedOrigins.joined(separator: " "))" }
                 if !relay.enabled { details += ", disabled" }
                 print("  relay \(relay.name): \(details)")
             }

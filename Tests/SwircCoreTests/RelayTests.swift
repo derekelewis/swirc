@@ -251,7 +251,8 @@ import Testing
         let (path, directory) = socketPath()
         defer { try? FileManager.default.removeItem(atPath: directory) }
         let relay = try await startRelay(for: client, path: path) {
-            $0.authTimeout = .milliseconds(300)
+            // Long enough that a busy machine still reads the messages below in time.
+            $0.authTimeout = .seconds(1)
             $0.maxClients = 1
         }
         defer { await relay.stop(reason: "done") }
@@ -275,7 +276,8 @@ import Testing
         #expect(try await closed() == 4002, "no auth within the timeout")
         #expect(try await closed(after: ["not json"]) == 4400)
         #expect(try await closed(after: [#"{"type":"auth","token":"x"}"#]) == 4400)
-        #expect(try await closed(after: ["[1,2]"]) == 4400)
+        let arrayCode = try await closed(after: ["[1,2]"])
+        #expect(arrayCode == 4400)
         #expect(try await closed(frames: [WebSocketFrame(fin: true, opcode: .binary, maskKey: .random(), data: ByteBuffer(string: "{}"))]) == 1003)
         #expect(try await closed(frames: [WebSocketFrame(fin: true, opcode: .text, maskKey: .random(), data: ByteBuffer(bytes: [0x7B, 0xFF, 0xFE, 0x7D]))]) == 1007)
         let big = String(repeating: "x", count: 70_000)
@@ -481,7 +483,7 @@ import Testing
         let id = try #require(client.relayServers.first?.clients.first?.id)
         client.runCommandLine("/relay")
         #expect(client.lines(.status).contains { $0.text.contains("relay \u{02}cfg\u{02}: unix:\(path), 1 of 8 clients") })
-        #expect(client.lines(.status).contains { $0.text.contains("\(id): test-web 1.0, token web, local socket") })
+        #expect(client.lines(.status).contains { $0.text.contains("\(id): test-web 1.0, token web (full), local socket") })
         client.runCommandLine("/relay kick \(id)")
         #expect(await web.closeCode() == 1000)
         #expect(await eventually { client.relayClientCount == 0 })
@@ -567,26 +569,28 @@ import Testing
         }
         #expect(problem("[[relay]]\nsocket = \"/tmp/a.sock\"")?.contains("name is required") == true)
         #expect(problem("[[relay]]\nname = \"a b\"\nsocket = \"/tmp/a.sock\"")?.contains("letters, digits") == true)
-        #expect(problem("[[relay]]\nname = \"a\"")?.contains("socket is required") == true)
+        #expect(problem("[[relay]]\nname = \"a\"")?.contains("set socket") == true)
         #expect(problem("[[relay]]\nname = \"a\"\nsocket = \"/tmp/a.sock\"\n[[relay]]\nname = \"A\"\nsocket = \"/tmp/b.sock\"")?.contains("more than one relay") == true)
         #expect(problem("[[relay]]\nname = \"a\"\nsocket = \"/tmp/a.sock\"\n[[relay]]\nname = \"b\"\nsocket = \"/tmp/a.sock\"")?.contains("more than one relay") == true)
-        #expect(problem("[[relay]]\nname = \"a\"\nsocket = \"/tmp/a.sock\"\nlisten = [\"0.0.0.0:9440\"]")?.contains("unknown setting") == true)
+        #expect(problem("[[relay]]\nname = \"a\"\nsocket = \"/tmp/a.sock\"\nlisten_on = [\"127.0.0.1:9440\"]")?.contains("unknown setting") == true)
         #expect(problem("[[relay]]\nname = \"a\"\nsocket = \"/tmp/a.sock\"\n[[relay.tokens]]\nname = \"t\"\ntoken = \"short\"")?.contains("at least 16") == true)
-        #expect(problem("[[relay]]\nname = \"a\"\nsocket = \"/tmp/a.sock\"\n[[relay.tokens]]\nname = \"t\"\ntoken_env = \"X\"\nscope = \"read\"")?.contains("only \"full\"") == true)
+        #expect(problem("[[relay]]\nname = \"a\"\nsocket = \"/tmp/a.sock\"\n[[relay.tokens]]\nname = \"t\"\ntoken_env = \"X\"\nscope = \"root\"")?.contains("full, read or notify") == true)
         #expect(problem("[[relay]]\nname = \"a\"\nsocket = \"/tmp/a.sock\"\n[[relay.tokens]]\nname = \"t\"")?.contains("token, token_env or token_command") == true)
 
-        // The sample's relay section parses once uncommented.
+        // The sample's relay sections parse once uncommented.
+        var inRelays = false
         let sample = Config.sample.split(separator: "\n", omittingEmptySubsequences: false).map { line -> String in
             let text = String(line)
-            if text.hasPrefix("# [[relay") || text.hasPrefix("# name = \"local\"") || text.hasPrefix("# socket")
-                || text.hasPrefix("# max_clients") || text.hasPrefix("# sync_lines") || text.hasPrefix("# name = \"web\"")
-                || text.hasPrefix("# token_command") {
-                return String(text.dropFirst(2))
+            if text.hasPrefix("# A relay lets") { inRelays = true }
+            let setting = text.dropFirst(2)
+            if inRelays, text.hasPrefix("# "), setting.hasPrefix("[[") || setting.contains(" = ") {
+                return String(setting)
             }
             return text
         }.joined(separator: "\n")
         let parsed = try Config.parse(sample)
-        #expect(parsed.relays.map(\.name) == ["local"])
-        #expect(parsed.relays.first?.tokens.map(\.name) == ["web"])
+        #expect(parsed.relays.map(\.name) == ["local", "lan"])
+        #expect(parsed.relays.map { $0.tokens.map(\.name) } == [["web"], ["ipad"]])
+        #expect(parsed.relays[1].listen.map(\.description) == ["192.168.1.10:9440"])
     }
 }

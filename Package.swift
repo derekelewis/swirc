@@ -46,7 +46,8 @@ let package = Package(
         // The relay protocol's objects and messages for front-ends; no networking.
         .target(name: "RelayProtocol", swiftSettings: memorySafety),
 
-        // Relay listeners for front-ends: WebSocket over Unix sockets, sessions, auth, keepalive.
+        // Relay listeners for front-ends: WebSocket over Unix sockets and TCP (with TLS),
+        // sessions, auth, scopes, keepalive.
         .target(
             name: "RelayServer",
             dependencies: [
@@ -56,6 +57,8 @@ let package = Package(
                 .product(name: "NIOPosix", package: "swift-nio"),
                 .product(name: "NIOHTTP1", package: "swift-nio"),
                 .product(name: "NIOWebSocket", package: "swift-nio"),
+                .product(name: "NIOConcurrencyHelpers", package: "swift-nio"),
+                .product(name: "NIOSSL", package: "swift-nio-ssl"),
             ],
             swiftSettings: memorySafety
         ),
@@ -118,6 +121,7 @@ let package = Package(
                 .product(name: "NIOHTTP1", package: "swift-nio"),
                 .product(name: "NIOWebSocket", package: "swift-nio"),
                 .product(name: "NIOConcurrencyHelpers", package: "swift-nio"),
+                .product(name: "NIOSSL", package: "swift-nio-ssl"),
             ],
             swiftSettings: memorySafety
         ),

@@ -81,19 +81,61 @@ extension Client: RelayHost {
     func startRelays() {
         for relayConfig in config.relays where relayConfig.enabled {
             guard let settings = relaySettings(for: relayConfig) else { continue }
-            let relay = RelayServer(settings: settings, host: self)
-            relayServers.append(relay)
-            Task { @MainActor [weak self] in
-                do {
-                    try await relay.start()
-                    self?.info(.status, "relay \(relay.name): listening on \(relay.listeners.joined(separator: ", "))")
-                } catch {
-                    self?.relayServers.removeAll { $0 === relay }
-                    self?.error(.status, "\(error)")
-                }
-                self?.requestRender()
+            launchRelay(settings)
+        }
+    }
+
+    /// Adds a relay and opens its listeners, after `waitFor` has stopped (a relay being
+    /// replaced, whose socket or port the new one takes over).
+    @discardableResult
+    func launchRelay(_ settings: RelaySettings, after waitFor: RelayServer? = nil) -> RelayServer {
+        let relay = RelayServer(settings: settings, host: self)
+        relayServers.append(relay)
+        Task { @MainActor [weak self] in
+            if let waitFor { await waitFor.stop(reason: "the relay's settings changed") }
+            do {
+                try await relay.start()
+                self?.info(.status, "relay \(relay.name): listening on \(relay.listeners.joined(separator: ", "))")
+            } catch {
+                self?.relayServers.removeAll { $0 === relay }
+                self?.error(.status, "\(error)")
+            }
+            self?.requestRender()
+        }
+        return relay
+    }
+
+    /// Applies `[[relay]]` changes after `/reload`: relays start and stop, a relay whose
+    /// listeners changed restarts, and other changes apply to the running relay, which
+    /// disconnects front-ends whose token was removed or changed. Returns what changed.
+    func reloadRelays(from old: [RelayConfig]) -> [String] {
+        var changes: [String] = []
+        let wanted = config.relays.filter(\.enabled)
+        for relay in relayServers where !wanted.contains(where: { $0.name == relay.name }) {
+            relayServers.removeAll { $0 === relay }
+            Task { await relay.stop(reason: "the relay was removed or switched off") }
+            changes.append("Relay \(relay.name) stopped")
+        }
+        for relayConfig in wanted {
+            let running = relayServers.first { $0.name == relayConfig.name }
+            // An unchanged relay is left alone, without running its token commands again.
+            if running != nil, old.contains(relayConfig) { continue }
+            guard let settings = relaySettings(for: relayConfig) else { continue }
+            guard let running else {
+                launchRelay(settings)
+                changes.append("Relay \(relayConfig.name) starting")
+                continue
+            }
+            if running.settings.needsRestart(for: settings) {
+                relayServers.removeAll { $0 === running }
+                launchRelay(settings, after: running)
+                changes.append("Relay \(relayConfig.name) restarting on its new listeners")
+            } else if running.settings != settings {
+                running.update(settings)
+                changes.append("Relay \(relayConfig.name) updated")
             }
         }
+        return changes
     }
 
     /// Tells front-ends that swirc is quitting and closes every relay.
@@ -106,7 +148,6 @@ extension Client: RelayHost {
     /// The settings for one relay with its tokens resolved, or nil after reporting why it
     /// cannot start.
     func relaySettings(for relayConfig: RelayConfig) -> RelaySettings? {
-        guard let socket = relayConfig.socket else { return nil }
         var tokens: [RelaySettings.Token] = []
         for token in relayConfig.tokens {
             let value: String
@@ -132,7 +173,7 @@ extension Client: RelayHost {
             let path = (statePath as NSString).deletingLastPathComponent + "/relay-\(relayConfig.name).token"
             do {
                 let (value, created) = try RelaySettings.generatedToken(at: path)
-                tokens.append(RelaySettings.Token(name: "default", value: value, scope: "full"))
+                tokens.append(RelaySettings.Token(name: "default", value: value, scope: .full))
                 info(.status, created
                      ? "relay \(relayConfig.name): no token configured, so swirc made one in \(path)"
                      : "relay \(relayConfig.name): using the token in \(path)")
@@ -141,8 +182,13 @@ extension Client: RelayHost {
                 return nil
             }
         }
-        return RelaySettings(name: relayConfig.name, socketPath: Config.expandPath(socket), tokens: tokens,
-                             maxClients: relayConfig.maxClients, syncLines: relayConfig.syncLines)
+        var tls: RelaySettings.TLSFiles?
+        if let certificate = relayConfig.tlsCertificate, let key = relayConfig.tlsKey {
+            tls = RelaySettings.TLSFiles(certificate: Config.expandPath(certificate), key: Config.expandPath(key))
+        }
+        return RelaySettings(name: relayConfig.name, socketPath: relayConfig.socket.map(Config.expandPath),
+                             listen: relayConfig.listen, tls: tls, allowedOrigins: relayConfig.allowedOrigins,
+                             tokens: tokens, maxClients: relayConfig.maxClients, syncLines: relayConfig.syncLines)
     }
 
     // MARK: /relay
@@ -175,7 +221,11 @@ extension Client: RelayHost {
                     var text = "  \(client.id): "
                     let software = [client.name, client.version].compactMap { $0 }.joined(separator: " ")
                     text += software.isEmpty ? "unnamed" : software
-                    text += client.token.map { ", token \($0)" } ?? ", not logged in"
+                    if let token = client.token {
+                        text += ", token \(token) (\(client.scope?.rawValue ?? "?"))"
+                    } else {
+                        text += ", not logged in"
+                    }
                     text += ", \(client.peer), since \(Self.formatTime(client.since, format: "%H:%M:%S"))"
                     info(out, text)
                 }

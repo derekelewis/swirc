@@ -1,5 +1,6 @@
 import Foundation
 import IRCProtocol
+import RelayServer
 import TOML
 
 /// A password or other secret, read from the config, an environment variable or a command.
@@ -165,10 +166,10 @@ public struct ServerConfig: Sendable, Equatable {
 public struct RelayTokenConfig: Sendable, Equatable {
     public var name: String
     public var secret: Secret
-    /// What the token may do; only "full" exists until scopes arrive.
-    public var scope: String
+    /// What the token may do.
+    public var scope: RelayScope
 
-    public init(name: String, secret: Secret, scope: String = "full") {
+    public init(name: String, secret: Secret, scope: RelayScope = .full) {
         self.name = name
         self.secret = secret
         self.scope = scope
@@ -181,6 +182,13 @@ public struct RelayConfig: Sendable, Equatable {
     public var enabled = true
     /// The Unix socket path, as written (with `~`).
     public var socket: String?
+    /// TCP addresses, such as `127.0.0.1:9440`.
+    public var listen: [RelayAddress] = []
+    /// PEM files for the TCP listeners, as written; a non-loopback address needs both.
+    public var tlsCertificate: String?
+    public var tlsKey: String?
+    /// Browser origins allowed to connect, normalized to lowercase without a trailing slash.
+    public var allowedOrigins: [String] = []
     public var maxClients = 8
     public var syncLines = 100
     /// Empty means swirc makes a token and keeps it in the state directory.
@@ -335,6 +343,7 @@ public struct Config: Sendable, Equatable {
         }
         var relayNames: Set<String> = []
         var relaySockets: Set<String> = []
+        var relayAddresses: [RelayAddress] = []
         for (index, table) in (try root.tables("relay") ?? []).enumerated() {
             let relay = try readRelay(table, index: index)
             guard relayNames.insert(relay.name.lowercased()).inserted else {
@@ -343,6 +352,12 @@ public struct Config: Sendable, Equatable {
             if let socket = relay.socket, !relaySockets.insert(expandPath(socket)).inserted {
                 throw ConfigError("relay[\(index)].socket: \(socket) is used by more than one relay")
             }
+            for address in relay.listen {
+                if let other = relayAddresses.first(where: { $0.clashes(with: address) }) {
+                    throw ConfigError("relay[\(index)].listen: \(address) clashes with \(other) of another relay")
+                }
+            }
+            relayAddresses += relay.listen
             config.relays.append(relay)
             try table.finish()
         }
@@ -368,8 +383,37 @@ public struct Config: Sendable, Equatable {
         if let socket = relay.socket, socket.isEmpty {
             throw ConfigError("relay[\(index)].socket: must not be empty")
         }
-        guard relay.socket != nil else {
-            throw ConfigError("relay[\(index)]: socket is required, such as socket = \"~/.local/state/swirc/\(name).sock\"")
+        for text in try table.strings("listen") ?? [] {
+            guard let address = RelayAddress(parsing: text) else {
+                throw ConfigError("relay[\(index)].listen: \"\(text)\" is not an IP address and port, such as 127.0.0.1:9440 or [::1]:9440")
+            }
+            if let other = relay.listen.first(where: { $0.clashes(with: address) }) {
+                throw ConfigError("relay[\(index)].listen: \(address) clashes with \(other)")
+            }
+            relay.listen.append(address)
+        }
+        guard relay.socket != nil || !relay.listen.isEmpty else {
+            throw ConfigError("relay[\(index)]: set socket, such as socket = \"~/.local/state/swirc/\(name).sock\", or listen, such as listen = [\"127.0.0.1:9440\"]")
+        }
+        relay.tlsCertificate = try table.string("tls_certificate")
+        relay.tlsKey = try table.string("tls_key")
+        guard (relay.tlsCertificate == nil) == (relay.tlsKey == nil) else {
+            throw ConfigError("relay[\(index)]: set both tls_certificate and tls_key, or neither")
+        }
+        if relay.tlsCertificate != nil, relay.listen.isEmpty {
+            throw ConfigError("relay[\(index)]: tls_certificate is for listen addresses; a Unix socket needs no TLS")
+        }
+        if let address = relay.listen.first(where: { !$0.isLoopback }), relay.tlsCertificate == nil {
+            throw ConfigError("relay[\(index)].listen: \(address) is not a loopback address, so set tls_certificate and tls_key")
+        }
+        for origin in try table.strings("allowed_origins") ?? [] {
+            let normalized = RelaySettings.normalizedOrigin(origin)
+            guard let scheme = normalized.range(of: "://"), ["http", "https"].contains(normalized[..<scheme.lowerBound]),
+                  normalized[scheme.upperBound...].contains(where: { $0 != "/" }),
+                  !normalized[scheme.upperBound...].contains("/") else {
+                throw ConfigError("relay[\(index)].allowed_origins: \"\(origin)\" is not an origin, such as https://irc.example.net")
+            }
+            relay.allowedOrigins.append(normalized)
         }
         relay.maxClients = try table.int("max_clients", range: 1...64) ?? relay.maxClients
         relay.syncLines = try table.int("sync_lines", range: 0...100_000) ?? relay.syncLines
@@ -389,9 +433,9 @@ public struct Config: Sendable, Equatable {
             if case .plain(let value) = secret, value.utf8.count < 16 {
                 throw ConfigError("\(path).token: use at least 16 characters; a long random token is best")
             }
-            let scope = try tokenTable.string("scope") ?? "full"
-            guard scope == "full" else {
-                throw ConfigError("\(path).scope: only \"full\" is supported in this version")
+            let scopeName = try tokenTable.string("scope") ?? "full"
+            guard let scope = RelayScope(rawValue: scopeName) else {
+                throw ConfigError("\(path).scope: \"\(scopeName)\" must be full, read or notify")
             }
             relay.tokens.append(RelayTokenConfig(name: tokenName, secret: secret, scope: scope))
             try tokenTable.finish()
@@ -566,8 +610,9 @@ public struct Config: Sendable, Equatable {
     # buffers = ["channel:libera/#swift", "query:*/*"]
 
     # A relay lets other front-ends, such as a web app, attach to this swirc. Each [[relay]]
-    # table is a separate relay with its own socket and tokens. With no [[relay.tokens]],
-    # swirc makes a token and saves it as relay-<name>.token next to its state file.
+    # table is a separate relay with its own listeners and tokens. With no [[relay.tokens]],
+    # swirc makes a full token and saves it as relay-<name>.token next to its state file.
+    # /reload applies relay changes.
     # [[relay]]
     # name = "local"
     # socket = "~/.local/state/swirc/local.sock"   # Unix socket, only you can connect
@@ -577,6 +622,19 @@ public struct Config: Sendable, Equatable {
     # [[relay.tokens]]
     # name = "web"
     # token_command = "security find-generic-password -s swirc-relay-web -w"
+    # scope = "full"                                # full, read (no input) or notify (alerts only)
+
+    # A relay on the network. An address that is not loopback (127.0.0.1, ::1) needs TLS.
+    # [[relay]]
+    # name = "lan"
+    # listen = ["192.168.1.10:9440"]
+    # tls_certificate = "~/.config/swirc/relay.crt"
+    # tls_key = "~/.config/swirc/relay.key"
+    # allowed_origins = []                          # web pages allowed to connect from a browser
+    #
+    # [[relay.tokens]]
+    # name = "ipad"
+    # token_env = "SWIRC_RELAY_IPAD"
     """
 }
 
