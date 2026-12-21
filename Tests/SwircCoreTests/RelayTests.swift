@@ -67,7 +67,7 @@ import Testing
         #expect(hello["relay"] == .string("test"))
         #expect(hello["run"] == .string(client.runID))
         #expect(hello["swirc"] == .string(swircVersion))
-        #expect(hello["features"] == .array([.string("history")]))
+        #expect(hello["features"] == .array([.string("history"), .string("members"), .string("presence"), .string("notify")]))
         #expect(hello["authTimeout"] == .int(10))
 
         web.send(auth())

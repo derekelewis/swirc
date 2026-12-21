@@ -31,7 +31,7 @@ public final class RelayServer {
     /// The WebSocket subprotocol a front-end must offer; a new major version gets a new name.
     public nonisolated static let subprotocol = "swirc.v1"
     /// Optional parts of the protocol this swirc speaks, sent in hello.
-    static let features = ["history"]
+    static let features = ["history", "members", "presence", "notify"]
 
     public private(set) var settings: RelaySettings
     weak var host: (any RelayHost)?

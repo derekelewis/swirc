@@ -61,9 +61,46 @@ enum Wire {
         case .line(let line):
             json.string("type", "line")
             write(line, as: "line", forms: forms, to: &json)
-        case .members, .membersAdded, .membersRemoved, .membersChanged, .listProgress:
-            // Nick lists and /LIST progress come with the rest of the catalog.
-            return nil
+        case .members(let bid, let members):
+            json.string("type", "members")
+            json.int("bid", bid)
+            writeMembers(members, to: &json)
+        case .membersAdded(let bid, let members):
+            json.string("type", "member")
+            json.int("bid", bid)
+            json.string("op", "add")
+            writeMembers(members, to: &json)
+        case .membersChanged(let bid, let members):
+            json.string("type", "member")
+            json.int("bid", bid)
+            json.string("op", "change")
+            writeMembers(members, to: &json)
+        case .membersRemoved(let bid, let nicks):
+            json.string("type", "member")
+            json.int("bid", bid)
+            json.string("op", "remove")
+            json.beginArray("nicks")
+            for nick in nicks { json.string(nil, nick) }
+            json.endArray()
+        case .listProgress(let server, let progress):
+            json.string("type", "list.progress")
+            json.string("server", server)
+            json.int("count", progress.count)
+            json.bool("receiving", progress.receiving)
+        case .presence(let presence):
+            json.string("type", "presence")
+            write(presence, to: &json)
+        case .notification(let notification):
+            json.string("type", "notification")
+            json.int("line", ifPresent: notification.line)
+            json.int("bid", ifPresent: notification.bid)
+            json.string("key", ifPresent: notification.key)
+            json.string("reason", notification.reason.rawValue)
+            json.string("server", ifPresent: notification.server)
+            json.string("nick", ifPresent: notification.nick)
+            json.string("title", notification.title)
+            json.string("body", notification.body)
+            json.bool("present", notification.present)
         }
         json.endObject()
         return json.output
@@ -243,6 +280,51 @@ enum Wire {
             }
             json.string(key, "#" + hex(r) + hex(g) + hex(b))
         }
+    }
+
+    static func writeMembers(_ members: [Relay.Member], to json: inout JSONWriter) {
+        json.beginArray("members")
+        for member in members { write(member, to: &json) }
+        json.endArray()
+    }
+
+    static func write(_ member: Relay.Member, to json: inout JSONWriter) {
+        json.beginObject()
+        json.string("nick", member.nick)
+        json.string("prefixes", member.prefixes)
+        json.string("user", ifPresent: member.user)
+        json.string("host", ifPresent: member.host)
+        json.string("account", ifPresent: member.account)
+        json.bool("away", member.away)
+        json.endObject()
+    }
+
+    /// The fields of a presence event, after its type.
+    static func write(_ presence: Relay.Presence, to json: inout JSONWriter) {
+        json.bool("present", presence.present)
+        json.beginObject("tui")
+        json.bool("focused", presence.tui.focused)
+        json.int("lastInputAgo", ifPresent: presence.tui.lastInputAgo)
+        json.endObject()
+        json.beginArray("clients")
+        for client in presence.clients {
+            json.beginObject()
+            json.int("clientId", client.clientId)
+            json.string("name", ifPresent: client.name)
+            json.bool("visible", client.visible)
+            json.int("focused", ifPresent: client.focused)
+            json.int("lastInputAgo", ifPresent: client.lastInputAgo)
+            json.endObject()
+        }
+        json.endArray()
+    }
+
+    static func write(_ entry: Relay.ListEntry, to json: inout JSONWriter) {
+        json.beginObject()
+        json.string("name", entry.name)
+        json.int("users", entry.users)
+        json.string("topic", entry.topic)
+        json.endObject()
     }
 
     static func write(_ window: Relay.WindowDef, as key: String?, to json: inout JSONWriter) {

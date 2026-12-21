@@ -1,5 +1,6 @@
 import Foundation
 import IRCProtocol
+import RelayProtocol
 
 extension Client {
     /// The global notify list: config nicks plus `/notify add`, minus `/notify del`.
@@ -81,7 +82,10 @@ extension Client {
                     text: "\u{02}\(nick)\u{02}\(detail.map { " [\($0)]" } ?? "") is online on \(where_)",
                     activity: .highlight)
             if !firstAnswer {
-                desktopNotify(title: "\(nick) is online", body: "on \(server.name)")
+                let title = "\(nick) is online", body = "on \(server.name)"
+                desktopNotify(title: title, body: body)
+                notifyFrontEnds(Relay.Notification(reason: .notify, server: server.name, nick: nick, title: title,
+                                                   body: body, present: userIsPresent))
             }
         } else {
             guard server.notifyOnline.removeValue(forKey: key) != nil else { return }
@@ -140,12 +144,32 @@ extension Client {
     // MARK: Attention
 
     /// Raises a desktop notification for a buffer unless the user is already looking at it,
-    /// in the terminal or in a relay front-end.
-    func attention(for id: BufferID, title: String, body: String) {
+    /// in the terminal or in a relay front-end, and tells front-ends the same. `line` is the
+    /// line that caused it.
+    func attention(for id: BufferID, title: String, body: String, reason: Relay.Notification.Reason = .highlight,
+                   line: Int? = nil) {
         let visible = windows(containing: id).contains { isVisible($0) }
         if terminalFocused && visible { return }
         if isReadingInFrontEnd(id) { return }
         desktopNotify(title: title, body: body)
+        if let buffer = buffers[id] {
+            notifyFrontEnds(Relay.Notification(reason: reason, line: line, bid: buffer.bid, key: id.description,
+                                               title: title, body: body, present: userIsPresent))
+        }
+    }
+
+    /// Sends a notification event to front-ends, which may push it to a phone. Limited like
+    /// desktop notifications, on its own count, since the terminal's setting may be off.
+    func notifyFrontEnds(_ notification: Relay.Notification) {
+        guard eventHub != nil else { return }
+        let limit = config.notify.desktopPerMinute
+        if limit > 0 {
+            guard Self.withinRate(&recentRelayNotifications, limit: limit, now: environment.now(), record: false) else { return }
+        }
+        var notification = notification
+        notification.title = Self.notificationText(notification.title, limit: 80)
+        notification.body = Self.notificationText(notification.body, limit: 200)
+        emit(.notification(notification))
     }
 
     func desktopNotify(title: String, body: String) {

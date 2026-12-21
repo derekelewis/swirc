@@ -428,8 +428,8 @@ scope = "read"
   readable only by you in `relay-<name>.token` next to `state.json`. A token works only on its
   relay.
 - **Scopes.** `full` (the default) can do everything you can at the terminal. `read` sees
-  everything and can mark buffers read, but cannot send. `notify` sees buffers and read
-  positions but no lines, for a push-notification service.
+  everything and can mark buffers read, but cannot send. `notify` sees buffers, read
+  positions and notifications but no lines, for a push-notification service.
 - **Browsers.** A connection that sends an `Origin` header must come from a page listed in
   `allowed_origins` (empty by default). Programs that are not browsers send none.
 - **Logins.** After 10 failed logins within a minute, a relay refuses every login until the
@@ -439,7 +439,13 @@ scope = "read"
 
 Front-ends speak WebSocket: `GET /relay` with the subprotocol `swirc.v1`, then JSON messages,
 logging in with a token first. The status bar shows `[Relay: N]` while N front-ends are
-attached. `/reload` applies relay changes: relays start and stop, a relay whose listeners
+attached. Front-ends get nick lists, open queries and close channels and queries without
+moving the terminal's focus, browse a server's `/LIST` with their own filter and order, and
+ask for tab completion as the terminal would complete. A front-end also says whether it is
+visible and which buffer it shows: swirc then skips its terminal notification for a buffer you
+are reading there, and when it does notify (highlights, private messages, `/notify` alerts) it
+sends front-ends a notification too, limited by `desktop_per_minute`, saying whether you are
+at swirc anywhere, so a push service can alert your phone only when you are away. `/reload` applies relay changes: relays start and stop, a relay whose listeners
 changed restarts, and front-ends whose token was removed or changed are disconnected. Every
 `/reload` also runs token commands and reads token files again, so a rotated secret takes
 effect at once, and tries again to start relays that failed to. If a running relay's tokens

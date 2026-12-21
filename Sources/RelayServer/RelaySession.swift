@@ -24,6 +24,10 @@ final class RelaySession {
     private(set) var clientVersion: String?
     /// How the front-end wants message text, from its sync request.
     private(set) var forms: TextForms = .text
+    /// Whether it synced with nick lists, and so gets member events.
+    private(set) var wantsMembers = true
+    /// Whether it ever reported presence, which must be taken back when it goes.
+    private var reportedPresence = false
 
     private var authTimer: Task<Void, Never>?
 
@@ -63,6 +67,7 @@ final class RelaySession {
         }
         authTimer?.cancel()
         state = .closed
+        if reportedPresence { server.host?.relayClientLeft(id) }
         server.sessionEnded(self)
     }
 
@@ -88,10 +93,11 @@ final class RelaySession {
     /// Whether this front-end's scope lets it see `event`. A notify token sees buffers and
     /// read markers, never the lines in them.
     func mayReceive(_ event: Relay.Event) -> Bool {
-        guard let scope, scope < .read else { return true }
+        let seesLines = (scope ?? .notify) >= .read
         switch event {
-        case .line, .members, .membersAdded, .membersRemoved, .membersChanged, .listProgress: return false
-        case .server, .serverRemoved, .windows, .buffer, .bufferClosed, .bufferRead: return true
+        case .line, .listProgress: return seesLines
+        case .members, .membersAdded, .membersRemoved, .membersChanged: return seesLines && wantsMembers
+        case .server, .serverRemoved, .windows, .buffer, .bufferClosed, .bufferRead, .presence, .notification: return true
         }
     }
 
@@ -124,6 +130,12 @@ final class RelaySession {
             case "input": try input(request)
             case "history": try history(request)
             case "read.mark": try markRead(request)
+            case "members": try members(request)
+            case "buffer.open": try openBuffer(request)
+            case "buffer.close": try closeBuffer(request)
+            case "list.query": try listQuery(request)
+            case "complete": try complete(request)
+            case "presence": try presence(request)
             case "ping": respond(id) { json in json.value("data", request.fields["data"] ?? .null) }
             default:
                 throw RelayRequestError(code: "unknown_request", message: "Unknown request type \(Self.printable(type, limit: 40))")
@@ -138,7 +150,12 @@ final class RelaySession {
         "sync": .notify,
         "history": .read,
         "read.mark": .read,
+        "members": .read,
+        "list.query": .read,
         "input": .full,
+        "buffer.open": .full,
+        "buffer.close": .full,
+        "complete": .full,
     ]
 
     private func authenticate(_ request: Request) {
@@ -192,6 +209,14 @@ final class RelaySession {
             forms = parsed
         }
         let lines = try request.int("lines", in: 0...Self.maxSyncLines) ?? server.settings.syncLines
+        var wantsMembers = true
+        if let members = try request.string("members") {
+            switch members {
+            case "all": wantsMembers = true
+            case "none": wantsMembers = false
+            default: throw .badRequest("members must be all or none")
+            }
+        }
         var have: [Int: Int] = [:]
         if case .object(let known)? = request.fields["have"],
            case .string(let run)? = known["run"], run == host.relayRunID,
@@ -204,12 +229,17 @@ final class RelaySession {
 
         // Live events start with this turn, so nothing can land between the snapshot and them.
         server.subscribeIfNeeded()
-        let snapshot = host.relaySnapshot(lines: (scope ?? .notify) >= .read ? lines : 0, after: have)
+        let seesLines = (scope ?? .notify) >= .read
+        let snapshot = host.relaySnapshot(lines: seesLines ? lines : 0, after: have)
         self.forms = forms
+        self.wantsMembers = wantsMembers
         for entry in snapshot.servers {
             if let text = Wire.event(.server(entry), forms: forms) { connection.sendSnapshot(text) }
         }
         if let text = Wire.event(.windows(snapshot.windows), forms: forms) { connection.sendSnapshot(text) }
+        if let presence = snapshot.presence, let text = Wire.event(.presence(presence), forms: forms) {
+            connection.sendSnapshot(text)
+        }
         for buffer in snapshot.buffers {
             if let text = Wire.event(.buffer(buffer), forms: forms) { connection.sendSnapshot(text) }
         }
@@ -227,8 +257,99 @@ final class RelaySession {
                 start = end
             } while start < bufferLines.count
         }
+        if seesLines && wantsMembers {
+            for buffer in snapshot.buffers {
+                guard let members = snapshot.members[buffer.bid] else { continue }
+                if let text = Wire.event(.members(bid: buffer.bid, members), forms: forms) { connection.sendSnapshot(text) }
+            }
+        }
+        if seesLines {
+            for name in snapshot.lists.keys.sorted() {
+                guard let progress = snapshot.lists[name], progress.count > 0 || progress.receiving else { continue }
+                if let text = Wire.event(.listProgress(server: name, progress), forms: forms) { connection.sendSnapshot(text) }
+            }
+        }
         state = .live
         respond(request.id) { json in json.int("lastLine", host.relayLastLine) }
+    }
+
+    private func members(_ request: Request) throws(RelayRequestError) {
+        let host = try liveHost()
+        guard let bid = try request.int("bid") else { throw .badRequest("bid is required") }
+        let members = try host.relayMembers(bid: bid).get()
+        respond(request.id) { json in Wire.writeMembers(members, to: &json) }
+    }
+
+    private func openBuffer(_ request: Request) throws(RelayRequestError) {
+        let host = try liveHost()
+        guard let serverName = try request.string("server") else { throw .badRequest("server is required") }
+        guard let nick = try request.string("nick"), !nick.isEmpty, nick.utf8.count <= 64 else {
+            throw .badRequest("nick is required, at most 64 bytes")
+        }
+        let bid = try host.relayOpenQuery(server: serverName, nick: nick).get()
+        respond(request.id) { json in json.int("bid", bid) }
+    }
+
+    private func closeBuffer(_ request: Request) throws(RelayRequestError) {
+        let host = try liveHost()
+        guard let bid = try request.int("bid") else { throw .badRequest("bid is required") }
+        if let error = host.relayCloseBuffer(bid: bid) { throw error }
+        respond(request.id)
+    }
+
+    private func listQuery(_ request: Request) throws(RelayRequestError) {
+        let host = try liveHost()
+        guard let serverName = try request.string("server") else { throw .badRequest("server is required") }
+        var query = RelayListQuery(server: serverName)
+        query.filter = String((try request.string("filter") ?? "").prefix(200))
+        query.minUsers = try request.int("minUsers", in: 0...Int.max) ?? 0
+        query.maxUsers = try request.int("maxUsers", in: 0...Int.max)
+        if let sort = try request.string("sort") {
+            guard let parsed = RelayListQuery.Sort(rawValue: sort) else { throw .badRequest("sort must be users or name") }
+            query.sort = parsed
+        }
+        query.offset = try request.int("offset", in: 0...Int.max) ?? 0
+        query.limit = try request.int("limit", in: 1...Self.maxHistoryLimit) ?? 100
+        let page = try host.relayListQuery(query).get()
+        respond(request.id) { json in
+            json.int("total", page.total)
+            json.beginArray("entries")
+            for entry in page.entries { Wire.write(entry, to: &json) }
+            json.endArray()
+            json.bool("receiving", page.receiving)
+        }
+    }
+
+    private func complete(_ request: Request) throws(RelayRequestError) {
+        let host = try liveHost()
+        guard let bid = try request.int("bid") else { throw .badRequest("bid is required") }
+        guard let text = try request.string("text") else { throw .badRequest("text is required") }
+        guard text.utf8.count <= 4096 else { throw .badRequest("text is longer than 4096 bytes") }
+        let cursor = try request.int("cursor", in: 0...text.utf16.count) ?? text.utf16.count
+        let completion = try host.relayComplete(bid: bid, text: text, cursor: cursor).get()
+        respond(request.id) { json in
+            json.int("start", completion.start)
+            json.int("end", completion.end)
+            json.beginArray("candidates")
+            for candidate in completion.candidates { json.string(nil, candidate) }
+            json.endArray()
+        }
+    }
+
+    private func presence(_ request: Request) throws(RelayRequestError) {
+        let host = try liveHost()
+        guard let visible = try request.bool("visible") else { throw .badRequest("visible is required") }
+        let focused = try request.int("focused")
+        let lastInputAgo = try request.int("lastInputAgo", in: 0...Int(Int32.max))
+        if let error = host.relayPresence(client: id, name: clientName, visible: visible, focused: focused,
+                                          lastInputAgo: lastInputAgo) { throw error }
+        reportedPresence = true
+        respond(request.id)
+    }
+
+    private func liveHost() throws(RelayRequestError) -> any RelayHost {
+        guard let host = server.host else { throw RelayRequestError(code: "shutting_down", message: "swirc is quitting") }
+        return host
     }
 
     private func input(_ request: Request) throws(RelayRequestError) {
