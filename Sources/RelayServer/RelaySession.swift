@@ -368,8 +368,9 @@ final class RelaySession {
         guard let host = server.host else { throw RelayRequestError(code: "shutting_down", message: "swirc is quitting") }
         guard let bid = try request.int("bid") else { throw .badRequest("bid is required") }
         guard let text = try request.string("text") else { throw .badRequest("text is required") }
+        let wid = try request.int("wid")
         let literal = try request.bool("literal") ?? false
-        if let error = host.relayInput(bid: bid, text: text, literal: literal, client: id) { throw error }
+        if let error = host.relayInput(bid: bid, wid: wid, text: text, literal: literal, client: id) { throw error }
         respond(request.id)
     }
 

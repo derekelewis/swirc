@@ -3,7 +3,8 @@ import RelayProtocol
 import IRCProtocol
 
 /// Who a command runs for. The TUI runs commands without a context, so its focused window
-/// decides the target; a relay front-end names the buffer, and the TUI's view stays as it is.
+/// decides the target; a relay front-end names the buffer, and maybe the window, and the
+/// TUI's focus stays as it is.
 final class CommandContext {
     enum Origin: Equatable {
         case terminal
@@ -14,18 +15,23 @@ final class CommandContext {
     let origin: Origin
     /// The buffer the input was typed in.
     let target: BufferID
+    /// The id of the window the input was typed in, for window commands. Without one they act
+    /// on the first window that shows `target`.
+    let window: Int?
     /// Set when a command could not run from here; the front-end gets it as the answer.
     var refusal: InputRefusal?
 
-    init(origin: Origin, target: BufferID) {
+    init(origin: Origin, target: BufferID, window: Int? = nil) {
         self.origin = origin
         self.target = target
+        self.window = window
     }
 }
 
 /// Why input from a relay front-end was not run.
 enum InputRefusal: Equatable {
     case noSuchBuffer
+    case noSuchWindow
     /// The input would go out as more than `limit` IRC messages (long lines are split).
     case tooManyLines(limit: Int)
     /// A command line longer than `limit` bytes.
@@ -36,6 +42,7 @@ enum InputRefusal: Equatable {
     var code: String {
         switch self {
         case .noSuchBuffer: return "no_such_buffer"
+        case .noSuchWindow: return "no_such_window"
         case .tooManyLines: return "too_many_lines"
         case .tooLong: return "too_long"
         case .terminalOnly: return "terminal_only"
@@ -45,6 +52,7 @@ enum InputRefusal: Equatable {
     var message: String {
         switch self {
         case .noSuchBuffer: return "That buffer is closed"
+        case .noSuchWindow: return "That window is closed"
         case .tooManyLines(let limit):
             return "At most \(limit) messages can be sent at once; a long line counts once for each message it is split into"
         case .tooLong(let limit): return "A command can be at most \(limit) bytes"
@@ -66,9 +74,11 @@ struct FrontEndPresence: Equatable {
 }
 
 extension Client {
-    /// Commands that change what the terminal shows. Front-ends keep their own layout, so these
-    /// refuse them.
-    static let terminalOnlyCommands: Set<String> = ["window", "win", "w", "close", "wc", "clear", "lastlog"]
+    /// Commands that change what the terminal shows. Front-ends keep their own view, so these
+    /// refuse them. Window definitions are shared, so front-ends can change those.
+    static let terminalOnlyCommands: Set<String> = ["clear", "lastlog"]
+    /// `/window` subcommands that move the terminal's focus or change its panes or nick list.
+    static let terminalOnlyWindowCommands: Set<String> = ["goto", "show", "hide", "only", "next", "prev", "nicklist", "target"]
     /// The most IRC messages one relay input may send, after long lines are split.
     static let frontEndInputLineLimit = 100
     /// The longest command line a relay input may run.
@@ -80,16 +90,27 @@ extension Client {
         return false
     }
 
+    /// The window that window commands act on: the TUI's focused window, or the window a relay
+    /// front-end typed in, which is the one it named, else the first that shows its buffer.
+    var contextWindow: Window {
+        guard let commandContext else { return focusedWindow }
+        if let id = commandContext.window, let named = window(id: id) { return named }
+        return windows(containing: commandContext.target).first ?? statusWindow
+    }
+
     /// Runs input from relay front-end `client` as if it was typed in a TUI window whose target
     /// is `target`: one line can be a command (aliases included), several lines are always sent
     /// as messages, and `literal` sends even a line starting with / as a message. Output goes to
     /// `target`, or to a server buffer for commands about another server, and so do the
-    /// server's replies that arrive later (see `replyBuffer(for:)`). The TUI's focus, panes and
+    /// server's replies that arrive later (see `replyBuffer(for:)`). Window commands act on
+    /// window `window`, or on the first window that shows `target`. The TUI's focus, panes and
     /// input line stay as they are. Input that would go out as more than
     /// `frontEndInputLineLimit` messages is refused whole, as the TUI asks before such a paste.
     @discardableResult
-    func runFrontEndInput(_ text: String, in target: BufferID, from client: Int, literal: Bool = false) -> InputRefusal? {
+    func runFrontEndInput(_ text: String, in target: BufferID, window: Int? = nil, from client: Int,
+                          literal: Bool = false) -> InputRefusal? {
         guard buffers[target] != nil else { return .noSuchBuffer }
+        if let window, self.window(id: window) == nil { return .noSuchWindow }
         let lines = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
             .split(separator: "\n", omittingEmptySubsequences: true)
             .map { Self.cleanPastedLine(String($0)) }
@@ -102,11 +123,13 @@ extension Client {
         } else if messageCount(of: lines, in: target) > Self.frontEndInputLineLimit {
             return .tooManyLines(limit: Self.frontEndInputLineLimit)
         }
-        let context = CommandContext(origin: .frontEnd(client), target: target)
+        let context = CommandContext(origin: .frontEnd(client), target: target, window: window)
         let outer = commandContext
         commandContext = context
         defer {
             commandContext = outer
+            // Window changes go out before the answer, so the front-end can follow them.
+            noteWindowsChange()
             requestRender()
         }
         if lines.count == 1 && !literal {

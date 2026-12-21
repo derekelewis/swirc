@@ -21,8 +21,9 @@ public protocol RelayHost: AnyObject {
     /// Up to `limit` lines older than `before` (or the newest), oldest first: from memory, then
     /// from the log files once memory runs out.
     func relayHistory(bid: Int, before: RelayHistoryStart?, limit: Int) -> Result<RelayHistoryPage, RelayRequestError>
-    /// Runs text as if typed in a window whose target is `bid`.
-    func relayInput(bid: Int, text: String, literal: Bool, client: Int) -> RelayRequestError?
+    /// Runs text as if typed in a window whose target is `bid`: window `wid` if given, else the
+    /// first that shows `bid`.
+    func relayInput(bid: Int, wid: Int?, text: String, literal: Bool, client: Int) -> RelayRequestError?
     /// Moves a buffer's read marker forward to `line`.
     func relayMarkRead(bid: Int, line: Int) -> RelayRequestError?
     /// A channel's members, for a front-end that synced without them.

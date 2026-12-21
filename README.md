@@ -454,7 +454,9 @@ protocol for front-end authors, with an example of every message. The status bar
 swirc holds in memory: once a buffer's `scrollback_lines` run out, the pages go on into its log
 files. Front-ends get nick lists, open queries and close channels and queries without moving
 the terminal's focus, browse a server's `/LIST` with their own filter and order, and
-ask for tab completion as the terminal would complete. A front-end also says whether it is
+ask for tab completion as the terminal would complete. Windows are shared: a front-end can
+merge, name, make and close them with `/window` and `/join -here`, and the terminal's windows
+change too, though its focus stays where it is. A front-end also says whether it is
 visible and which buffer it shows: swirc then skips every notification for a buffer you are
 reading there. Otherwise a highlight, private message or `/notify` alert also goes to
 front-ends as a notification, limited by `desktop_per_minute`, even when the terminal shows

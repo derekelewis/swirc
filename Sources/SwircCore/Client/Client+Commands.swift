@@ -187,9 +187,8 @@ extension Client {
         case "join", "j":
             let here = words.first?.lowercased() == "-here"
             let joinWords = here ? Array(words.dropFirst()) : words
-            if here, refuseIfTerminalOnly("join -here") { return }
             guard let server = needServer(), let first = joinWords.first else { error(out, "Usage: /join [-here] #channel [key]"); return }
-            if here, focusedWindow.isStatus {
+            if here, contextWindow.isStatus {
                 error(out, "The status window's contents are fixed; /join -here works in other windows (make one with /window new).")
                 return
             }
@@ -200,7 +199,7 @@ extension Client {
             var keys = joinWords.count > 1 ? joinWords[1].split(separator: ",").map(String.init) : []
             if here {
                 // Channels already joined move into this window now; the rest when their JOIN arrives.
-                let window = focusedWindow
+                let window = contextWindow
                 var claimed: BufferID?
                 for (i, n) in names.enumerated().reversed() {
                     let id = channelID(server, n)
@@ -210,10 +209,11 @@ extension Client {
                         names.remove(at: i)
                         if i < keys.count { keys.remove(at: i) }
                     } else {
-                        pendingJoinHere[id] = window.id
+                        pendingJoinHere[id] = (window.id, focus: !isFrontEndCommand)
                     }
                 }
-                if let claimed {
+                // The TUI goes to what it joined; a front-end's -here leaves its focus alone.
+                if let claimed, !isFrontEndCommand {
                     window.activeTarget = claimed
                     focus(window)
                 }
@@ -247,7 +247,7 @@ extension Client {
                 if isFrontEndCommand, let target = currentTarget {
                     closeBuffer(target)
                 } else {
-                    closeFocusedWindow()
+                    closeWindowCommand(focusedWindow)
                 }
                 return
             }
@@ -376,7 +376,7 @@ extension Client {
         case "window", "win", "w":
             commandWindow(words)
         case "close", "wc":
-            closeFocusedWindow()
+            closeWindowCommand(contextWindow)
         case "clear":
             focusedWindow.lines.removeAll()
             focusedWindow.scrollOffset = 0
@@ -648,20 +648,29 @@ extension Client {
 
     // MARK: Windows
 
+    /// Runs a /window subcommand on the focused window, or on a relay front-end's window. Front-ends
+    /// share window definitions with the terminal, so they can change them, but not the
+    /// terminal's focus, panes or nick list.
     func commandWindow(_ words: [String]) {
         let out = outputBuffer
-        let window = focusedWindow
+        let window = contextWindow
         let rest = words.dropFirst().joined(separator: " ")
-        switch words.first?.lowercased() ?? "list" {
+        let subcommand = words.first?.lowercased() ?? "list"
+        if Self.terminalOnlyWindowCommands.contains(subcommand), refuseIfTerminalOnly("window \(subcommand)") { return }
+        switch subcommand {
         case "new":
             let created = Window(id: nextWindowID, name: rest.isEmpty ? nil : rest, buffers: [], patterns: [], isStatus: false,
                                  capacity: config.ui.scrollbackLines)
             nextWindowID += 1
             windows.append(created)
-            focus(created)
-            info(.status, "Created window \(windowNumber(created)). Add buffers with /window add channel:server/#name")
+            if isFrontEndCommand {
+                info(out, "Created window \(windowNumber(created)). Add buffers with /window add channel:server/#name")
+            } else {
+                focus(created)
+                info(.status, "Created window \(windowNumber(created)). Add buffers with /window add channel:server/#name")
+            }
         case "close":
-            closeFocusedWindow()
+            closeWindowCommand(window)
         case "add":
             guard !window.isStatus else { error(out, "The status window's contents are fixed; make a new window with /window new."); return }
             guard let pattern = BufferPattern(parsing: rest) else {
@@ -765,9 +774,10 @@ extension Client {
         }
     }
 
-    func closeFocusedWindow() {
-        let window = focusedWindow
-        guard !window.isStatus else { error(.status, "The status window cannot be closed."); return }
+    /// /close: closes `window`. A window of one channel or query parts the channel or closes
+    /// the query; a merged window closes and leaves its channels and queries as they are.
+    func closeWindowCommand(_ window: Window) {
+        guard !window.isStatus else { error(outputBuffer, "The status window cannot be closed."); return }
         if window.patterns.isEmpty, window.buffers.count == 1 {
             let id = window.buffers[0]
             switch id {

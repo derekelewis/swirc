@@ -86,8 +86,9 @@ public final class Client {
     public internal(set) var quitMessage: String?
     /// Channels the user asked to join; their windows get focus when the JOIN arrives.
     var pendingJoinFocus: (server: String, channels: Set<String>)?
-    /// Channels joined with /join -here, by the window that should show them.
-    var pendingJoinHere: [BufferID: Int] = [:]
+    /// Channels joined with /join -here, by the window that should show them, and whether the
+    /// TUI typed it, so that the window gets focus when the JOIN arrives.
+    var pendingJoinHere: [BufferID: (window: Int, focus: Bool)] = [:]
     /// When the latest desktop notifications went out, for `notify.desktop_per_minute`.
     var recentNotifications: [Date] = []
     /// Notification events sent to front-ends in the last minute.

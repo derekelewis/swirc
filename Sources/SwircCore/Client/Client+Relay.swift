@@ -26,10 +26,11 @@ extension Client: RelayHost {
         return history(of: buffer, before: before, limit: max(1, limit))
     }
 
-    public func relayInput(bid: Int, text: String, literal: Bool, client: Int) -> RelayRequestError? {
+    public func relayInput(bid: Int, wid: Int?, text: String, literal: Bool, client: Int) -> RelayRequestError? {
         guard let buffer = buffer(bid: bid) else { return .noSuchBuffer(bid) }
-        guard let refusal = runFrontEndInput(text, in: buffer.id, from: client, literal: literal) else { return nil }
+        guard let refusal = runFrontEndInput(text, in: buffer.id, window: wid, from: client, literal: literal) else { return nil }
         if refusal == .noSuchBuffer { return .noSuchBuffer(bid) }
+        if refusal == .noSuchWindow, let wid { return RelayRequestError(code: refusal.code, message: "No window \(wid)") }
         return RelayRequestError(code: refusal.code, message: refusal.message)
     }
 

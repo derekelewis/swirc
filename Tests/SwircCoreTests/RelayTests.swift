@@ -129,7 +129,7 @@ import Testing
 
         web.send(#"{"id":4,"type":"input","bid":99999,"text":"hi"}"#)
         #expect(await web.response(to: 4)?["error"]?["code"] == .string("no_such_buffer"))
-        web.send(#"{"id":5,"type":"input","bid":\#(bidA),"text":"/window new web"}"#)
+        web.send(#"{"id":5,"type":"input","bid":\#(bidA),"text":"/clear"}"#)
         #expect(await web.response(to: 5)?["error"]?["code"] == .string("terminal_only"))
 
         for i in 1...5 { client.info(a, "history \(i)") }
