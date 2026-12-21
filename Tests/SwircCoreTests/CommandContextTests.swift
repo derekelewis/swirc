@@ -146,24 +146,119 @@ import TerminalUI
         #expect(client.runFrontEndInput("hi", in: .channel(server: "test", name: "#gone"), from: web) == .noSuchBuffer)
     }
 
-    /// Commands that change the terminal's view refuse front-ends, aliases included.
+    /// Commands that change only the terminal's view refuse front-ends, aliases included.
     @Test func terminalOnlyCommandsAreRefused() async throws {
         let server = try await TestIRCServer.start()
         defer { await server.stop() }
         let client = await started(server)
         defer { await client.shutdown() }
-        let windows = client.windows.count
+        let windowA = try #require(client.windows(containing: a).first)
+        client.focus(client.statusWindow)
+        let panes = client.panes.count
         let linesInA = client.lines(a).count
-        #expect(client.runFrontEndInput("/window new web", in: a, from: web) == .terminalOnly(command: "window"))
-        #expect(client.runFrontEndInput("/close", in: a, from: web) == .terminalOnly(command: "close"))
+        let windowLines = windowA.lines.count
         #expect(client.runFrontEndInput("/clear", in: a, from: web) == .terminalOnly(command: "clear"))
         #expect(client.runFrontEndInput("/lastlog x", in: a, from: web) == .terminalOnly(command: "lastlog"))
-        #expect(client.runFrontEndInput("/join -here #c", in: a, from: web) == .terminalOnly(command: "join -here"))
-        client.runCommandLine("/alias mkwin /window new $0")
-        #expect(client.runFrontEndInput("/mkwin web", in: a, from: web) == .terminalOnly(command: "window"))
-        #expect(client.windows.count == windows)
+        for subcommand in ["goto 1", "show 1", "hide", "only", "next", "prev", "nicklist off", "target #a"] {
+            let name = String(subcommand.prefix { $0 != " " })
+            #expect(client.runFrontEndInput("/window \(subcommand)", in: a, from: web) == .terminalOnly(command: "window \(name)"))
+        }
+        client.runCommandLine("/alias gowin /window goto $0")
+        #expect(client.runFrontEndInput("/gowin 3", in: a, from: web) == .terminalOnly(command: "window goto"))
+        #expect(client.focusedWindow === client.statusWindow)
+        #expect(client.panes.count == panes)
+        #expect(windowA.nicklistVisible == nil)
+        #expect(windowA.lines.count == windowLines)
         #expect(client.lines(a).count == linesInA)
-        #expect(client.buffers[a] != nil)
+    }
+
+    /// Window definitions are shared, so a front-end can merge, name, make and close windows.
+    /// The terminal shows the new layout, but its focus stays where it was.
+    @Test func frontEndsChangeWindows() async throws {
+        let server = try await TestIRCServer.start()
+        defer { await server.stop() }
+        let client = await started(server)
+        defer { await client.shutdown() }
+        client.focus(client.statusWindow)
+        let windowA = try #require(client.windows(containing: a).first)
+        let windowB = try #require(client.windows(containing: b).first)
+
+        // Typed in #a with no window named: the window that shows #a.
+        #expect(client.runFrontEndInput("/window add channel:test/#b", in: a, from: web) == nil)
+        #expect(client.windows(containing: b).map(\.id) == [windowA.id])
+        #expect(!client.windows.contains { $0 === windowB })
+        #expect(client.runFrontEndInput("/window name both", in: b, from: web) == nil)
+        #expect(windowA.name == "both")
+        // Front-ends hear of every buffer a window shows, by pattern too.
+        let bids = try [a, b].map { try #require(client.buffers[$0]?.bid) }
+        #expect(client.relayWindows().first { $0.wid == windowA.id }?.buffers == bids.sorted())
+        let serverBid = try #require(client.buffers[.server("test")]?.bid)
+        #expect(client.relayWindows().first?.buffers.contains(serverBid) == true)
+        #expect(client.lines(a).contains { $0.text.contains("now shows channel:test/#b") })
+        #expect(client.focusedWindow === client.statusWindow)
+        #expect(windowA.activeTarget == a)
+
+        // A new window is made, not focused; the front-end then names it to fill it.
+        #expect(client.runFrontEndInput("/window new web", in: a, from: web) == nil)
+        let made = try #require(client.windows.first { $0.name == "web" })
+        #expect(client.focusedWindow === client.statusWindow)
+        #expect(client.lines(a).contains { $0.text.contains("Created window \(client.windowNumber(made))") })
+        #expect(client.runFrontEndInput("/join -here #c", in: a, window: made.id, from: web) == nil)
+        let c = BufferID.channel(server: "test", name: "#c")
+        #expect(await eventually { client.buffers[c] != nil })
+        #expect(client.windows(containing: c).map(\.id) == [made.id])
+        #expect(made.activeTarget == c)
+        #expect(client.focusedWindow === client.statusWindow)
+        #expect(client.runFrontEndInput("/window move 2", in: c, window: made.id, from: web) == nil)
+        #expect(client.windowNumber(made) == 2)
+
+        // /close in a merged window closes the view and keeps the channels.
+        #expect(client.runFrontEndInput("/close", in: a, window: windowA.id, from: web) == nil)
+        #expect(!client.windows.contains { $0 === windowA })
+        #expect(client.windows(containing: a).count == 1)
+        #expect(client.windows(containing: b).count == 1)
+        #expect(client.servers["test"]?.channel("#b")?.joined == true)
+        #expect(client.runFrontEndInput("/window close", in: a, window: windowA.id, from: web) == .noSuchWindow)
+        #expect(client.runFrontEndInput("/window close", in: .status, from: web) == nil)
+        #expect(client.lines(.status).contains { $0.kind == .error && $0.text == "The status window cannot be closed." })
+        #expect(client.focusedWindow === client.statusWindow)
+
+        // A window made here survives other buffers closing before it is filled.
+        #expect(client.runFrontEndInput("/window new later", in: a, from: web) == nil)
+        let later = try #require(client.windows.first { $0.name == "later" })
+        #expect(client.runFrontEndInput("/query bob", in: a, from: web) == nil)
+        #expect(client.runFrontEndInput("/part", in: .query(server: "test", nick: "bob"), from: web) == nil)
+        #expect(client.windows.contains { $0 === later })
+
+        // A channel already joined moves into the window at once, and the TUI stays put.
+        #expect(client.runFrontEndInput("/join -here #a", in: c, from: web) == nil)
+        #expect(client.windows(containing: a).map(\.id) == [made.id])
+        #expect(made.activeTarget == c)
+        #expect(client.focusedWindow === client.statusWindow)
+    }
+
+    /// When a front-end merges the buffer the terminal is showing into another window, the
+    /// terminal follows the buffer there instead of falling back to an unrelated window.
+    @Test func theTerminalFollowsItsBufferIntoAMerge() async throws {
+        let server = try await TestIRCServer.start()
+        defer { await server.stop() }
+        let client = await started(server)
+        defer { await client.shutdown() }
+        #expect(client.runFrontEndInput("/window new web", in: a, from: web) == nil)
+        let made = try #require(client.windows.first { $0.name == "web" })
+        client.focus(try #require(client.windows(containing: b).first))
+        #expect(client.runFrontEndInput("/window add channel:test/#b", in: a, window: made.id, from: web) == nil)
+        #expect(client.focusedWindow === made)
+        #expect(made.activeTarget == b)
+
+        // The same with /join -here, from another window.
+        let windowA = try #require(client.windows(containing: a).first)
+        client.focus(windowA)
+        #expect(client.runFrontEndInput("/window remove channel:test/#b", in: b, window: made.id, from: web) == nil)
+        client.focus(try #require(client.windows(containing: b).first))
+        #expect(client.runFrontEndInput("/join -here #b", in: a, from: web) == nil)
+        #expect(client.focusedWindow === windowA)
+        #expect(windowA.activeTarget == b)
     }
 
     @Test func queriesAndListsOpenWithoutMovingTheTUI() async throws {

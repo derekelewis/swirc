@@ -86,8 +86,9 @@ public final class Client {
     public internal(set) var quitMessage: String?
     /// Channels the user asked to join; their windows get focus when the JOIN arrives.
     var pendingJoinFocus: (server: String, channels: Set<String>)?
-    /// Channels joined with /join -here, by the window that should show them.
-    var pendingJoinHere: [BufferID: Int] = [:]
+    /// Channels joined with /join -here, by the window that should show them, and whether the
+    /// TUI typed it, so that the window gets focus when the JOIN arrives.
+    var pendingJoinHere: [BufferID: (window: Int, focus: Bool)] = [:]
     /// When the latest desktop notifications went out, for `notify.desktop_per_minute`.
     var recentNotifications: [Date] = []
     /// Notification events sent to front-ends in the last minute.
@@ -324,14 +325,16 @@ public final class Client {
 
     func removeBuffer(_ id: BufferID) {
         if let removed = buffers.removeValue(forKey: id) { noteBufferClosed(removed.bid) }
+        var emptied: [Window] = []
         for window in windows {
+            let showed = window.buffers.contains(id)
             window.buffers.removeAll { $0 == id }
             if window.activeTarget == id { window.activeTarget = windowTargets(window).first }
+            if showed, !window.isStatus, window.patterns.isEmpty, window.buffers.isEmpty { emptied.append(window) }
         }
-        // Automatic windows that showed only this buffer close with it.
-        for window in windows where !window.isStatus && window.patterns.isEmpty && window.buffers.isEmpty {
-            closeWindow(window)
-        }
+        // Automatic windows that showed only this buffer close with it. A window made with
+        // /window new and not filled yet stays.
+        for window in emptied { closeWindow(window) }
     }
 
     /// Renames a buffer in place (a query whose nick changed).

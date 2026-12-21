@@ -341,10 +341,13 @@ extension Client {
         return channel.sortedMembers(isupport: server.isupport).map(relayMember)
     }
 
+    /// The windows, each with every buffer it shows: those added by name, those its patterns
+    /// pick, and the server buffers in the status window.
     func relayWindows() -> [Relay.WindowDef] {
-        windows.enumerated().map { index, window in
+        let open = buffers.values.sorted { $0.bid < $1.bid }
+        return windows.enumerated().map { index, window in
             Relay.WindowDef(wid: window.id, number: index + 1, name: window.name, status: window.isStatus,
-                            buffers: window.buffers.compactMap { buffers[$0]?.bid },
+                            buffers: open.filter { window.contains($0.id, displayName: $0.name) }.map(\.bid),
                             patterns: window.patterns.map(\.description),
                             target: window.activeTarget.flatMap { buffers[$0]?.bid })
         }

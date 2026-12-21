@@ -48,7 +48,7 @@ import Testing
 
     /// The exchanges by name, for running each as its own test case.
     nonisolated static let exchangeNames = [
-        "session", "reconnect", "shutdown", "input", "input-refused", "history", "read-mark", "members", "buffer-open",
+        "session", "reconnect", "shutdown", "input", "input-refused", "input-window", "history", "read-mark", "members", "buffer-open",
         "buffer-close", "list-query", "complete", "presence", "ping", "error", "line", "line-spans", "buffer", "buffer-read",
         "member", "server", "windows", "list-progress", "presence-event", "notification",
     ]
@@ -62,7 +62,8 @@ import Testing
         "reconnect": Exchange(start: .login),
         "shutdown": Exchange(trigger: .stop),
         "input": Exchange(calls: [#"input 12 "hello everyone" literal:false"#]),
-        "input-refused": Exchange(calls: [#"input 12 "/window close" literal:false"#]),
+        "input-refused": Exchange(calls: [#"input 12 "/window goto 3" literal:false"#]),
+        "input-window": Exchange(calls: [#"input 12 window:2 "/window add query:*/*" literal:false"#]),
         "history": Exchange(calls: ["history 12 line:40232 limit:3", "history 12 cursor:log:2026-12-20:18342 limit:3"]),
         "read-mark": Exchange(calls: ["read.mark 12 40233"]),
         "members": Exchange(calls: ["members 12"]),
@@ -430,11 +431,16 @@ import Testing
         ], more: true, cursor: "log:2026-12-20:18342"))
     }
 
-    func relayInput(bid: Int, text: String, literal: Bool, client: Int) -> RelayRequestError? {
-        calls.append("input \(bid) \"\(text)\" literal:\(literal)")
-        if text.hasPrefix("/window") {
-            let refusal = InputRefusal.terminalOnly(command: "window")
+    func relayInput(bid: Int, wid: Int?, text: String, literal: Bool, client: Int) -> RelayRequestError? {
+        calls.append("input \(bid) \(wid.map { "window:\($0) " } ?? "")\"\(text)\" literal:\(literal)")
+        if text.hasPrefix("/window goto") {
+            let refusal = InputRefusal.terminalOnly(command: "window goto")
             return RelayRequestError(code: refusal.code, message: refusal.message)
+        }
+        if text.hasPrefix("/window add") {
+            emit(.windows([Doc.windows[0], Relay.WindowDef(wid: 2, number: 2, name: nil, status: false, buffers: [12, 15],
+                                                           patterns: ["query:*/*"], target: 12)]))
+            return nil
         }
         emit(.line(Doc.line(40234, bid, "2026-12-21T05:58:00.000Z", .message, nick: "derek", text, own: true, .none)))
         return nil

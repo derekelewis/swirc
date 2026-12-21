@@ -77,10 +77,10 @@ fields it doesn't know, and front-ends must ignore fields and event types they d
 since new ones can come in later minor versions.
 
 Events go out in the order things happen. A `line`, `buffer`, `buffer.closed` or
-`buffer.read` event that a request causes comes before that request's response, so a
-front-end that gets the response is up to date. Changes to servers, windows, nick lists,
-channel lists and presence are gathered and sent within about 10 milliseconds, so they can
-come after it.
+`buffer.read` event that a request causes comes before that request's response, and so does
+a `windows` event that an `input` causes, so a front-end that gets the response is up to
+date. Other changes to servers, windows, nick lists, channel lists and presence are gathered
+and sent within about 10 milliseconds, so they can come after it.
 
 ## A session
 
@@ -297,7 +297,8 @@ are absent until swirc knows them.
 ### Window
 
 swirc's own window definitions, which a front-end can offer as ready-made groups of buffers
-or ignore. They are read-only over the relay.
+or ignore. They are shared with the terminal, and a front-end changes them with `/window`
+commands sent as [`input`](#input).
 
 <!-- example: object-window -->
 ```json
@@ -314,7 +315,7 @@ buffers for it, and `target` the buffer typed text goes to.
 |---|---|---|---|
 | [`auth`](#auth) | any | `token`, `client` | `scope`, `clientId` |
 | [`sync`](#sync) | notify | `text`, `lines`, `members`, `have` | The snapshot, then `lastLine` |
-| [`input`](#input) | full | `bid`, `text`, `literal` | Nothing; effects arrive as events |
+| [`input`](#input) | full | `bid`, `wid`, `text`, `literal` | Nothing; effects arrive as events |
 | [`history`](#history) | read | `bid`, `before`, `limit` | `lines`, `more`, `cursor` |
 | [`read.mark`](#readmark) | read | `bid`, `line` | Nothing; a `buffer.read` event goes to everyone |
 | [`members`](#members) | read | `bid` | `members` |
@@ -346,14 +347,31 @@ line for your own message:
 {"re":3,"ok":true}
 ```
 
-Commands that change only what the terminal shows (`/window`, `/close`, `/clear`,
-`/lastlog`) don't run from a front-end, and `/join` from a front-end doesn't move the
-terminal's focus:
+Commands that change only what the terminal shows don't run from a front-end: `/clear`,
+`/lastlog`, and the `/window` commands for the terminal's focus, splits and nick list
+(`goto`, `show`, `hide`, `only`, `next`, `prev`, `nicklist`, `target`). `/join` from a
+front-end doesn't move the terminal's focus:
 
 <!-- example: input-refused -->
 ```json
-{"id":4,"type":"input","bid":12,"text":"/window close"}
-{"re":4,"ok":false,"error":{"code":"terminal_only","message":"/window changes what the terminal shows, so it only works there"}}
+{"id":4,"type":"input","bid":12,"text":"/window goto 3"}
+{"re":4,"ok":false,"error":{"code":"terminal_only","message":"/window goto changes what the terminal shows, so it only works there"}}
+```
+
+Window definitions are shared with the terminal, though, so the `/window` commands that
+change them (`new`, `add`, `remove`, `name`, `move`, `close`, and `list` to see them),
+`/close` and `/join -here` work from a front-end, and the terminal's windows change with
+them; its focus stays where it is. They act on window `wid` when the input has one, and
+otherwise on the first window that shows `bid`: a front-end showing one of swirc's windows
+sends its `wid`, and one showing a single buffer can leave it out. A `wid` swirc doesn't know
+gets `no_such_window`. `/window new` makes a window without showing it anywhere; it is the
+`wid` the front-end hasn't seen before. The `windows` event comes before the response:
+
+<!-- example: input-window -->
+```json
+{"id":16,"type":"input","bid":12,"wid":2,"text":"/window add query:*/*"}
+{"type":"windows","windows":[{"wid":1,"number":1,"name":"status","status":true,"buffers":[1,2],"patterns":[]},{"wid":2,"number":2,"status":false,"buffers":[12,15],"patterns":["query:*/*"],"target":12}]}
+{"re":16,"ok":true}
 ```
 
 Input is refused whole with `too_many_lines` when it would go out as more than 100 IRC
@@ -731,6 +749,7 @@ from the terminal's.
 |---|---|
 | `bad_request` | A parameter is missing, of the wrong type or out of range; the message says which |
 | `no_such_buffer` | No buffer has that bid (it may have just closed) |
+| `no_such_window` | No window has that wid (it may have just closed) |
 | `unknown_request` | No request has that type |
 | `already_authenticated` | `auth` on a connection that is logged in |
 | `shutting_down` | swirc is quitting |

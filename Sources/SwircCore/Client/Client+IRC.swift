@@ -406,7 +406,8 @@ extension Client {
             if let host = source.host { server.ownHost = host }
             let existed = buffers[id] != nil
             // /join -here: the window claims the channel before it would get a window of its own.
-            let here = pendingJoinHere.removeValue(forKey: id).flatMap { window(id: $0) }.flatMap { $0.isStatus ? nil : $0 }
+            let pendingHere = pendingJoinHere.removeValue(forKey: id)
+            let here = pendingHere.flatMap { window(id: $0.window) }.flatMap { $0.isStatus ? nil : $0 }
             if let here, !existed, !here.contains(id, displayName: name),
                let pattern = BufferPattern(parsing: "channel:\(server.name)/\(name)") {
                 here.patterns.append(pattern)
@@ -416,8 +417,11 @@ extension Client {
             addLine(id, kind: .join, text: "You have joined \u{02}\(name)\u{02}", time: time, activity: Activity.none)
             if let here {
                 if existed { showChannel(id, name: name, server: server, in: here) }
-                here.activeTarget = id
-                focus(here)
+                // A front-end's -here changes the window, not the terminal's focus or target.
+                if pendingHere?.focus == true {
+                    here.activeTarget = id
+                    focus(here)
+                }
             } else if !existed, let pending = pendingJoinFocus, pending.server == server.name, pending.channels.contains(key) {
                 // Used once: a later JOIN of the same channel, such as a front-end's, leaves focus alone.
                 forgetPendingJoinFocus(server, [name])
