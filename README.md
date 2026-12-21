@@ -33,13 +33,12 @@ brew install derekelewis/swirc/swirc
 ```
 
 That adds the [derekelewis/homebrew-swirc](https://github.com/derekelewis/homebrew-swirc) tap
-and installs the latest release, and `brew upgrade` picks up new ones. On macOS it builds swirc
-from source, which takes about a minute. On Linux it installs the prebuilt binary described
-below, on x86_64 or arm64.
+and installs the latest release's prebuilt binary, for Apple silicon and Intel Macs and for
+x86_64 and arm64 Linux. `brew upgrade` picks up new releases.
 
-On Linux without Homebrew, download that binary from the
-[latest release](https://github.com/derekelewis/swirc/releases/latest) yourself. The binaries
-are statically linked, so they run on any x86_64 or aarch64 distribution with nothing else
+On Linux without Homebrew, download the binary from the
+[latest release](https://github.com/derekelewis/swirc/releases/latest) yourself. The Linux
+binaries are statically linked, so they run on any x86_64 or aarch64 distribution with nothing else
 installed:
 
 ```sh
@@ -71,8 +70,8 @@ On Linux, `swift build -c release --static-swift-stdlib` makes a binary that run
 the Swift runtime installed. The release binaries go one step further: they are built with
 the [Static Linux SDK](https://www.swift.org/documentation/articles/static-linux-getting-started.html)
 (`swift build -c release --swift-sdk x86_64-swift-linux-musl`), which links in musl as well,
-so they don't depend on the distribution's glibc. `.github/workflows/linux-release.yml` builds
-them and attaches them to each GitHub release.
+so they don't depend on the distribution's glibc. `.github/workflows/release.yml` builds
+them, and the universal macOS binary, and attaches them to each GitHub release.
 
 Run the tests with `swift test`. They include a small in-process IRC server, so they need no
 network. `.github/workflows/ci.yml` builds swirc and runs the tests on macOS and Linux for every

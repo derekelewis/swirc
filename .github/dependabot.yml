@@ -8,7 +8,7 @@
 # turned on under Settings > Advanced Security.
 #
 # Not tracked here, bump by hand: the Swift toolchain (swift:6.4.4-noble in ci.yml and
-# linux-release.yml, Xcode 27.3 in ci.yml) and the Static Linux SDK pinned in linux-release.yml.
+# release.yml, Xcode 27.3 in the same two files) and the Static Linux SDK pinned in release.yml.
 
 version: 2
 

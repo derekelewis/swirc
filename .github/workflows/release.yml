@@ -1,17 +1,22 @@
-# Builds statically linked Linux binaries of swirc (x86_64 and aarch64) with the Swift Static
-# Linux SDK, which links against musl, so the same binary runs on any distribution with nothing
-# else installed. On a published release the tarballs are attached to that release, with a build
-# attestation for each, and then the Homebrew tap's bump workflow is started; on a pull request
-# they are only built and tested.
+# Builds the binaries attached to each swirc release:
 #
-# To add Linux binaries to a release that already exists, run this workflow by hand
-# (Actions > Linux release > Run workflow) and give it the release's tag.
+#   - Linux, x86_64 and aarch64: statically linked with the Swift Static Linux SDK, which links
+#     against musl, so the same binary runs on any distribution with nothing else installed.
+#   - macOS: one universal binary (arm64 and x86_64) for macOS 26 or later.
 #
-# Updating Swift: change SWIFT_VERSION, the container image and the SDK URL and checksum
-# together. The SDK must match the compiler exactly. The URL and checksum are on
-# https://www.swift.org/install/linux/ under "Static Linux SDK".
+# On a published release the tarballs are attached to that release, with a build attestation
+# for each, and then the Homebrew tap's bump workflow is started; on a pull request they are
+# only built and tested.
+#
+# To add binaries that an existing release is missing, run this workflow by hand
+# (Actions > Release > Run workflow) and give it the release's tag. Tarballs the release already
+# has are left alone, because the Homebrew formula pins their checksums.
+#
+# Updating Swift: change SWIFT_VERSION, the container image, the SDK URL and checksum, and the
+# macOS job's Xcode together. The SDK must match the compiler exactly. The URL and checksum are
+# on https://www.swift.org/install/linux/ under "Static Linux SDK".
 
-name: Linux release
+name: Release
 
 on:
   release:
@@ -19,7 +24,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag to build and attach Linux binaries to, such as v0.1.1
+        description: Release tag to build and attach missing binaries to, such as v0.2.0
         required: true
         type: string
   pull_request:
@@ -27,13 +32,13 @@ on:
       - Sources/**
       - Package.swift
       - Package.resolved
-      - .github/workflows/linux-release.yml
+      - .github/workflows/release.yml
 
 permissions:
   contents: read
 
 concurrency:
-  group: linux-release-${{ github.event.release.tag_name || inputs.tag || github.ref }}
+  group: release-${{ github.event.release.tag_name || inputs.tag || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -44,8 +49,8 @@ env:
   RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
 
 jobs:
-  build:
-    name: Build ${{ matrix.arch }}
+  build-linux:
+    name: Build Linux ${{ matrix.arch }}
     strategy:
       fail-fast: false
       matrix:
@@ -144,9 +149,9 @@ jobs:
 
   # Runs the packaged binary on distributions that have neither Swift nor glibc's version of
   # anything, to show it needs nothing installed.
-  test:
-    name: Test ${{ matrix.arch }} on ${{ matrix.image }}
-    needs: build
+  test-linux:
+    name: Test Linux ${{ matrix.arch }} on ${{ matrix.image }}
+    needs: build-linux
     strategy:
       fail-fast: false
       matrix:
@@ -178,10 +183,118 @@ jobs:
             /opt/swirc/swirc --check-config --config /tmp/config.toml
           '
 
+  build-macos:
+    name: Build macOS
+    runs-on: xcode-27
+    timeout-minutes: 30
+    env:
+      # Keep in step with SWIFT_VERSION and ci.yml.
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
+      NAME: swirc-macos-universal
+    steps:
+      - name: Check out
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ env.RELEASE_TAG }}
+          persist-credentials: false
+
+      - name: Build
+        run: |
+          swift --version
+          swift build -c release --arch arm64 --arch x86_64 --product swirc
+          echo "BIN_PATH=$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)" >> "$GITHUB_ENV"
+
+      # Stripping breaks the ad-hoc signature that Apple silicon needs to run a binary at all, so
+      # sign again afterwards. No Developer ID or notarization: Gatekeeper only checks files
+      # marked as quarantined, and Homebrew doesn't mark what a formula installs.
+      - name: Strip and sign
+        run: |
+          mkdir -p "dist/$NAME"
+          cp "$BIN_PATH/swirc" "dist/$NAME/swirc"
+          strip "dist/$NAME/swirc"
+          codesign --force --sign - "dist/$NAME/swirc"
+
+      - name: Check the binary
+        run: |
+          binary="dist/$NAME/swirc"
+          lipo "$binary" -verify_arch arm64 x86_64
+          codesign --verify --strict --all-architectures "$binary"
+          otool -arch all -L "$binary"
+          if otool -arch all -L "$binary" | grep '^[[:space:]]' | grep -vE '^[[:space:]]+(/usr/lib/|/System/Library/)'; then
+            echo "::error::swirc links to a library that isn't part of macOS"
+            exit 1
+          fi
+          version="$("$binary" --version)"
+          echo "swirc --version: $version"
+          if [ -n "$RELEASE_TAG" ] && [ "$version" != "${RELEASE_TAG#v}" ]; then
+            echo "::error::swirc says it is version $version but the release is $RELEASE_TAG. Bump swircVersion in Sources/SwircCore/Client/Client.swift before tagging."
+            exit 1
+          fi
+
+      - name: Package
+        run: |
+          cp README.md LICENSE "dist/$NAME/"
+
+          # The licenses of everything linked into the binary besides swirc itself. The Swift
+          # libraries aren't: they are part of macOS.
+          {
+            echo "swirc is statically linked with the Swift packages below. Their license and"
+            echo "notice files follow in full."
+            find .build/checkouts -type f \( -iname 'LICENSE*' -o -iname 'NOTICE*' \) -not -path '*/.git/*' | sort | while read -r file; do
+              echo
+              echo "================================================================================"
+              echo "${file#.build/checkouts/}"
+              echo "================================================================================"
+              echo
+              cat "$file"
+            done
+          } > "dist/$NAME/THIRD_PARTY_NOTICES"
+
+          COPYFILE_DISABLE=1 tar -C dist --uid 0 --gid 0 --numeric-owner --no-xattrs -czf "dist/$NAME.tar.gz" "$NAME"
+          (cd dist && shasum -a 256 "$NAME.tar.gz" > "$NAME.tar.gz.sha256" && cat "$NAME.tar.gz.sha256")
+          ls -l "dist/$NAME" "dist/$NAME.tar.gz"
+
+      - name: Upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ env.NAME }}
+          path: |
+            dist/${{ env.NAME }}.tar.gz
+            dist/${{ env.NAME }}.tar.gz.sha256
+          if-no-files-found: error
+
+  # Runs the packaged binary on macOS 26, the oldest version swirc supports, on both kinds of Mac.
+  # The build machine runs a newer macOS.
+  test-macos:
+    name: Test macOS on ${{ matrix.runner }}
+    needs: build-macos
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, macos-26-intel]
+    runs-on: ${{ matrix.runner }}
+    env:
+      NAME: swirc-macos-universal
+    steps:
+      - name: Download
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ env.NAME }}
+
+      - name: Run
+        run: |
+          sw_vers
+          uname -m
+          shasum -a 256 -c "$NAME.tar.gz.sha256"
+          tar xzf "$NAME.tar.gz"
+          "$NAME/swirc" --version
+          "$NAME/swirc" --sample-config > config.toml
+          "$NAME/swirc" --check-config --config config.toml
+
   publish:
     name: Attach to release
     if: github.event_name != 'pull_request'
-    needs: [build, test]
+    needs: [test-linux, test-macos]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -193,7 +306,7 @@ jobs:
       - name: Download
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          pattern: swirc-linux-*
+          pattern: swirc-*
           merge-multiple: true
           path: dist
 
@@ -210,7 +323,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           ls -l dist
-          gh release upload "$RELEASE_TAG" dist/* --clobber --repo "$GITHUB_REPOSITORY"
+          attached="$(gh release view "$RELEASE_TAG" --json assets --jq '.assets[].name' --repo "$GITHUB_REPOSITORY")"
+          for tarball in dist/*.tar.gz; do
+            name="$(basename "$tarball")"
+            if grep -qxF "$name" <<< "$attached"; then
+              echo "$RELEASE_TAG already has $name; leaving it as it is"
+              continue
+            fi
+            # The checksum goes first, so a tarball that is attached always has its checksum.
+            gh release upload "$RELEASE_TAG" "$tarball.sha256" --clobber --repo "$GITHUB_REPOSITORY"
+            gh release upload "$RELEASE_TAG" "$tarball" --repo "$GITHUB_REPOSITORY"
+          done
 
   # Starts the "Bump swirc" workflow in the Homebrew tap, which checks the tag's signature and
   # the attestations and then moves the formula to swirc's latest release. GitHub's own token
@@ -232,7 +355,7 @@ jobs:
           GH_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           TAP: derekelewis/homebrew-swirc
         run: |
-          fix="see the bump-tap job in .github/workflows/linux-release.yml for how to make one. Until then, run Bump swirc from the Actions tab of ${TAP}."
+          fix="see the bump-tap job in .github/workflows/release.yml for how to make one. Until then, run Bump swirc from the Actions tab of ${TAP}."
           if [ -z "$GH_TOKEN" ]; then
             echo "::error::The HOMEBREW_TAP_TOKEN secret isn't set; ${fix}"
             exit 1

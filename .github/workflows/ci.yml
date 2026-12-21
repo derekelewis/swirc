@@ -6,7 +6,7 @@
 # to xcode-27-xlarge: larger runners are billed even on public repositories.
 #
 # The Linux jobs use the official Swift container. Keep its version in step with
-# linux-release.yml.
+# release.yml.
 
 name: CI
 
