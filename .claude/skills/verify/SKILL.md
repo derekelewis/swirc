@@ -148,8 +148,6 @@ takes another 2 minutes; the tests themselves take under half a minute.
 - A `/join` moves you to the new window when the server answers, not when you type it. Wait for "You have joined".
 - `type` adds to whatever is already in the input line. Clear leftovers with `keys C-u` first.
 - `Enter` in the channel list does nothing until the list has loaded.
-- Use `othernet` to test reconnecting. After `restore testnet` the login service links a second later than the server,
-  and swirc stays offline if it reconnects in between (it gives up when it can't log in): type `/connect testnet`.
 - After `start`, logs from the last run are read back in, dimmed. Use `up` for a clean slate.
 - Can't start? `/tmp/dockerd.log` for Docker, `/tmp/swirc-verify/irc/run/*.log` for the servers,
   `/tmp/swirc-verify/people.log` for the people.

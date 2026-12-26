@@ -42,7 +42,7 @@ swift_in_docker() {
 }
 
 # The servers run as nobody, and only $V/irc/run is theirs. The rest of $V/irc belongs to you.
-# ircd <dir> <network name> <plain port> <extra config>
+# ircd <name> <network name> <plain port> <extra config>: writes a server's config
 ircd() {
     cat >"$V/irc/$1.conf" <<EOF
 <server name="$1.test" description="swirc test server" network="$2">
@@ -63,14 +63,34 @@ ircd() {
 <files motd="$V/irc/motd">
 $4
 EOF
-    run_ircd "$1"
 }
 
 run_ircd() {
     local port
     port=$(sed -n '3s/.*port="\([0-9]*\)".*/\1/p' "$V/irc/$1.conf")
     nobody /usr/sbin/inspircd --config="$V/irc/$1.conf" >"$V/irc/$1.out" 2>&1 || { cat "$V/irc/$1.out"; die "$1 did not start"; }
-    wait_until 5 port listening "$port" || die "$1 is not listening, see $V/irc/run/$1.log"
+    wait_until 5 port listening "${2:-$port}" || die "$1 is not listening, see $V/irc/run/$1.log"
+}
+
+# testnet lets people in only once the login service is linked. Otherwise a swirc that reconnects first
+# finds no SASL and gives up. $1 starts the service, if it isn't running.
+run_testnet() {
+    local synced
+    cp "$V/irc/testnet.conf" "$V/irc/testnet.full"
+    grep -v 'type="clients"' "$V/irc/testnet.full" >"$V/irc/testnet.conf"
+    synced=$(services_links)
+    run_ircd testnet 17000
+    ${1:-true}
+    wait_until 15 services services_linked "$synced" || die "services did not link, see $V/irc/run/atheme.log"
+    mv "$V/irc/testnet.full" "$V/irc/testnet.conf"
+    root kill -HUP "$(cat "$V/irc/run/testnet.pid")"
+    wait_until 5 port eval 'listening 16667 && listening 16697' || die "testnet did not open, see $V/irc/run/testnet.log"
+}
+services_links() { grep -c 'finished synching' "$V/irc/run/atheme.log" 2>/dev/null || true; }
+services_linked() { [ "$(services_links)" -gt "${1:-0}" ]; }
+start_services() {
+    nobody atheme-services -c "$V/irc/atheme.conf" -D "$V/irc/run" -l "$V/irc/run/atheme.log" -p "$V/irc/run/atheme.pid" \
+        >"$V/irc/atheme.out" 2>&1 || { cat "$V/irc/atheme.out"; die "atheme did not start"; }
 }
 
 servers_up() {
@@ -105,8 +125,8 @@ EOF
 <link name=\"services.test\" ipaddr=\"127.0.0.1\" port=\"17001\" allowmask=\"127.0.0.1\" sendpass=\"link\" recvpass=\"link\">
 <uline server=\"services.test\" silent=\"yes\"><sasl target=\"services.test\">"
     ircd othernet OtherNet 26667 ""
-    nobody atheme-services -c "$V/irc/atheme.conf" -D "$V/irc/run" -l "$V/irc/run/atheme.log" -p "$V/irc/run/atheme.pid" \
-        >"$V/irc/atheme.out" 2>&1 || { cat "$V/irc/atheme.out"; die "atheme did not start"; }
+    run_testnet start_services
+    run_ircd othernet
     python3 "$HERE/people.py" "$V" >"$V/people.out" 2>&1 &
     wait_until 20 people eval '[ -e "$V/people.ready" ] || ! kill -0 $! ' || true
     [ -e "$V/people.ready" ] || { cat "$V/people.out"; die "the test people did not connect"; }
@@ -219,10 +239,10 @@ say() {
 }
 
 restore() {
-    run_ircd "$1"
     case $1 in
-        testnet) say alice CONNECT; say bob CONNECT ;;
-        othernet) say dave CONNECT ;;
+        testnet) run_testnet; say alice CONNECT; say bob CONNECT ;;
+        othernet) run_ircd othernet; say dave CONNECT ;;
+        *) die "restore testnet or othernet" ;;
     esac
 }
 
@@ -243,9 +263,11 @@ case ${1:-} in
     up) servers_up ;;
     down) servers_down ;;
     start) shift; start "$@" ;;
-    type) tm send-keys -t swirc -l -- "$2"; tm send-keys -t swirc Enter ;;
-    keys) shift; tm send-keys -t swirc "$@" ;;
-    paste) tm set-buffer -- "$2"; tm paste-buffer -p -t swirc ;;
+    # tmux takes a ; at the end of an argument for its own, so it needs a backslash.
+    # The pause keeps swirc from reading two lines in a row as one paste.
+    type) tm send-keys -t swirc -l -- "${2/%;/\\;}"; tm send-keys -t swirc Enter; sleep 0.1 ;;
+    keys) shift; tm send-keys -t swirc "${@/%;/\\;}" ;;
+    paste) tm set-buffer -- "${2/%;/\\;}"; tm paste-buffer -p -t swirc ;;
     say) say "$2" "$3" ;;
     cut) stop "$V/irc/run/${2:?cut <server>}.pid" "$V/irc/$2.conf" ;;
     restore) restore "$2" ;;
