@@ -103,7 +103,7 @@ import Testing
         ("[ui]\nnicklst = true", "nicklst"),
         ("[[servers]]\nname = \"a\"", "host is required"),
         ("[[servers]]\nname = \"a\"\nhost = \"h\"\nsasl_mechanism = \"plain\"", "needs sasl_password"),
-        ("[[servers]]\nname = \"a\"\nhost = \"h\"\nsasl_password = \"x\"", "sasl_mechanism is missing"),
+        ("[[servers]]\nname = \"a\"\nhost = \"h\"\nsasl_username = \"x\"", "sasl_mechanism is missing"),
         ("[[servers]]\nname = \"a\"\nhost = \"h\"\npassword = \"x\"\npassword_env = \"Y\"", "use only one"),
         ("[[servers]]\nname = \"a\"\nhost = \"h\"\n[[servers]]\nname = \"A\"\nhost = \"i\"", "more than one server"),
         ("[[windows]]\nname = \"w\"\nbuffers = [\"bogus\"]", "not a valid pattern"),

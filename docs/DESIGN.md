@@ -53,8 +53,9 @@ the user is already looking at. Floods collapse into one line that says so.
 
 ## Configuration
 
-- One TOML file, written by the user. swirc never rewrites it. Changes made with commands are
-  kept in `state.json` and apply on top.
+- One TOML file, written by the user. swirc changes it only when they type `/save`, and then only
+  the settings they changed with `/set`: comments, order and everything else stay as they were.
+- Lists built up with commands (`/alias`, `/notify`, `/ignore`) are kept in `state.json` and apply on top.
 - An unknown key or a wrong type is an error that names the key, because a typo that is quietly ignored
   wastes an evening. A choice that is unusual or risky but valid is at most a warning.
 - `/reload` applies what it can without dropping a connection, and says what waits. If the file has

@@ -223,6 +223,8 @@ public struct Config: Sendable, Equatable {
     public var quitMessage = "swirc"
     /// Notes produced while loading (such as a world-readable file with passwords).
     public var warnings: [String] = []
+    /// What this was read from. /set changes a value here and reads it again.
+    var document = TOMLTable()
 
     public init() {}
 
@@ -275,8 +277,14 @@ public struct Config: Sendable, Equatable {
         } catch {
             throw ConfigError("\(fileName) \(error)")
         }
+        return try read(document)
+    }
+
+    /// Reads and validates a parsed config. A setting added here also goes in `Setting.swift`, for /set.
+    static func read(_ document: TOMLTable) throws -> Config {
         let root = TableReader(document, path: "")
         var config = Config()
+        config.document = document
 
         if let identity = try root.table("identity") {
             config.identity = try readIdentity(identity)
@@ -509,7 +517,9 @@ public struct Config: Sendable, Equatable {
         server.quitMessage = try table.string("quit_message")
         server.reconnect = try table.bool("reconnect") ?? true
 
-        if let mechanism = try table.string("sasl_mechanism") {
+        // A SASL password alone means PLAIN, so /set can turn SASL on one setting at a time.
+        let hasPassword = ["sasl_password", "sasl_password_env", "sasl_password_command"].contains(where: table.has)
+        if let mechanism = try table.string("sasl_mechanism") ?? (hasPassword ? "plain" : nil) {
             guard let parsed = SASLSettings.Mechanism(rawValue: mechanism.lowercased()) else {
                 throw ConfigError("servers[\(index)].sasl_mechanism: expected plain or external, got \"\(mechanism)\"")
             }
@@ -525,8 +535,7 @@ public struct Config: Sendable, Equatable {
             }
             server.sasl = sasl
         } else {
-            for key in ["sasl_username", "sasl_password", "sasl_password_env", "sasl_password_command", "sasl_required"]
-            where table.has(key) {
+            for key in ["sasl_username", "sasl_required"] where table.has(key) {
                 throw ConfigError("servers[\(index)].\(key) is set but sasl_mechanism is missing")
             }
         }

@@ -48,6 +48,8 @@ extension Client {
         CommandHelp(names: ["echo"], usage: "/echo <text>", summary: "Print text in the current window"),
         CommandHelp(names: ["alias"], usage: "/alias [name [command]]", summary: "List aliases or define one (see /help alias)"),
         CommandHelp(names: ["unalias"], usage: "/unalias <name...>", summary: "Remove aliases"),
+        CommandHelp(names: ["set"], usage: "/set [setting [value]]", summary: "Show or change settings (see /help set)"),
+        CommandHelp(names: ["save"], usage: "/save", summary: "Write settings changed with /set to config.toml"),
         CommandHelp(names: ["reload"], usage: "/reload", summary: "Read config.toml again and apply the changes (see /help reload)"),
         CommandHelp(names: ["relay"], usage: "/relay [kick <client id>]", summary: "Show relays and the front-ends attached to them, or disconnect one"),
         CommandHelp(names: ["quit", "exit"], usage: "/quit [message]", summary: "Quit all servers and exit"),
@@ -423,6 +425,10 @@ extension Client {
             commandAlias(args)
         case "unalias":
             removeAliases(words)
+        case "set":
+            commandSet(args)
+        case "save":
+            commandSave()
         case "reload":
             commandReload()
         case "relay":
@@ -491,7 +497,21 @@ extension Client {
                     "  channels are joined now. Other server changes and [identity] apply when it reconnects",
                     "  (/reconnect <server>), so no connection is dropped. Servers taken out of the file stay",
                     "  until you /disconnect them. New [[windows]] are created; existing windows are left alone.",
-                    "If the file has an error, nothing changes. /alias, /notify and /ignore changes are kept.",
+                    "If the file has an error, nothing changes. /alias, /notify and /ignore changes are kept;",
+                    "  /set changes you did not /save are dropped.",
+                ] { info(out, line) }
+            }
+            if topic == "set" || topic == "save" {
+                for line in [
+                    "/set                          list the settings",
+                    "/set <text>                   list the settings with text in their name, such as /set ui or /set servers.libera",
+                    "/set <setting> <value>        change a setting now; /save keeps it for next time",
+                    "/set -default <setting>       go back to swirc's default",
+                    "/save                         write the changes to config.toml, leaving the rest of the file as it is",
+                    "On and off values are on or off. A list is words separated by spaces, with quotes around one that has",
+                    "  a space in it: /set servers.libera.channels #swift \"#secret key\". \"\" is an empty value.",
+                    "Connection settings, such as a nick or host, are used the next time the server connects (/reconnect <server>).",
+                    "/reload drops changes you did not save. /notify and /alias change the notify list and aliases.",
                 ] { info(out, line) }
             }
             if topic == "lastlog" {

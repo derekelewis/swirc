@@ -488,6 +488,8 @@ extension Client {
             return ["-here"].filter { $0.hasPrefix(word.lowercased()) }
         }
 
+        if firstWord == "/set" { return settingCandidates(for: word, line: line) }
+
         // Server names after server commands.
         if ["/connect", "/server", "/disconnect", "/reconnect"].contains(firstWord) {
             return serverOrder.filter { $0.lowercased().hasPrefix(word.lowercased()) }

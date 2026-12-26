@@ -40,6 +40,8 @@ public struct ClientEnvironment {
 @MainActor
 public final class Client {
     public internal(set) var config: Config
+    /// The config as it was last read from or saved to the file; what differs from it is unsaved.
+    var savedConfig: Config
     var environment: ClientEnvironment
 
     var servers: [String: ServerState] = [:]
@@ -103,6 +105,7 @@ public final class Client {
 
     public init(config: Config, environment: ClientEnvironment = ClientEnvironment()) {
         self.config = config
+        self.savedConfig = config
         self.environment = environment
         self.state = environment.statePath.map { PersistentState.load(path: $0) } ?? PersistentState()
         if config.logging.enabled {
