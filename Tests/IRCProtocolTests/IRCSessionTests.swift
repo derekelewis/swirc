@@ -84,7 +84,9 @@ import Testing
         _ = session.receive(line(":srv CAP * ACK :sasl"))
         _ = session.receive(line("AUTHENTICATE +"))
         let fail = session.receive(line(":srv 904 n :SASL authentication failed"))
-        #expect(events(fail).contains(.fatal(reason: "SASL authentication failed: SASL authentication failed")))
+        // Said once, even though the server's text says it too.
+        #expect(events(fail).contains(.fatal(reason: "SASL authentication failed")))
+        #expect(!events(fail).contains { if case .saslFailed = $0 { true } else { false } })
         #expect(!sends(fail).contains("CAP END"))
     }
 
@@ -97,7 +99,9 @@ import Testing
         _ = session.receive(line(":srv CAP * LS :sasl"))
         _ = session.receive(line(":srv CAP * ACK :sasl"))
         _ = session.receive(line("AUTHENTICATE +"))
-        #expect(sends(session.receive(line(":srv 904 n :failed"))) == ["CAP END"])
+        let fail = session.receive(line(":srv 904 n :Invalid credentials"))
+        #expect(sends(fail) == ["CAP END"])
+        #expect(events(fail).contains(.saslFailed(reason: "SASL authentication failed: Invalid credentials")))
     }
 
     @Test func requiredSASLWithoutServerSupportIsFatal() {

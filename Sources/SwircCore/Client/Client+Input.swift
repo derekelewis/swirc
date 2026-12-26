@@ -121,16 +121,10 @@ extension Client {
         switch editor.handle(press) {
         case .submit(let line):
             if focusedWindow.scrollOffset > 0, !line.isEmpty { scrollToBottom(focusedWindow) }
+            // A command typed in the channel list can be recalled in the other windows too.
+            if focusedChannelList != nil { lineEditor.addHistory(line) }
             submit(line)
-        case .edited:
-            if case .channelList(let serverName)? = currentTarget, let server = servers[serverName] {
-                // Typing in the list window filters it live.
-                server.channelList.filter = editor.text
-                server.channelList.selected = 0
-                server.channelList.scroll = 0
-                server.channelList.markDirty()
-            }
-        case .unhandled:
+        case .edited, .unhandled:
             break
         }
     }
@@ -239,7 +233,6 @@ extension Client {
         let view = list.visibleEntries()
         guard list.selected < view.count else { return }
         let name = list.entries[view[list.selected]].name
-        editor.clear()
         runCommand("/join \(name)", server: server)
     }
 

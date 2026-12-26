@@ -66,6 +66,7 @@ public struct SessionConfiguration: Sendable, Equatable {
 public enum SessionEvent: Sendable, Equatable {
     case capabilitiesChanged(enabled: Set<String>)
     case saslSucceeded(account: String?)
+    /// Logging in failed, and the connection goes on without it. When SASL is required, `fatal` comes instead.
     case saslFailed(reason: String)
     /// Registration finished (001); `nick` is the nick the server assigned.
     case registered(nick: String)
@@ -181,12 +182,15 @@ public struct IRCSession: Sendable {
         case Numeric.saslFail, Numeric.saslTooLong, Numeric.saslAborted, Numeric.nickLocked:
             guard saslState == .inProgress else { return [.event(.message(message))] }
             saslState = .failed
-            let reason = message.params.last ?? "SASL authentication failed"
-            var out: [SessionOutput] = [.event(.message(message)), .event(.saslFailed(reason: reason))]
+            // Many servers' own text already starts with these words.
+            let text = message.params.last ?? ""
+            let reason = text.lowercased().hasPrefix("sasl authentication") ? text : "SASL authentication failed: \(text)"
+            var out: [SessionOutput] = [.event(.message(message))]
             if configuration.sasl?.required == true {
                 out.append(.send(IRCMessage("AUTHENTICATE", "*")))
-                out.append(.event(.fatal(reason: "SASL authentication failed: \(reason)")))
+                out.append(.event(.fatal(reason: reason)))
             } else {
+                out.append(.event(.saslFailed(reason: reason)))
                 out += endCapabilityNegotiation()
             }
             return out

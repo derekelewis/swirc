@@ -2,6 +2,9 @@ import Foundation
 import IRCNetwork
 import IRCProtocol
 import IRCTestServer
+import NIOCore
+import NIOPosix
+import NIOSSL
 import Testing
 import TerminalUI
 @testable import SwircCore
@@ -263,5 +266,42 @@ import TerminalUI
         client.addLine(id, kind: .message, nick: "ann", text: "tomorrow", time: Date.now + 86_400)
         #expect(client.screen()[2] == top)
         await client.shutdown()
+    }
+
+    @Test func aRefusedLoginIsSaidOnce() async throws {
+        let server = try await TestIRCServer.start(saslAccounts: ["me": "secret"])
+        defer { await server.stop() }
+        let (client, _) = makeClient(port: server.port) { config in
+            config.servers[0].sasl = SASLSettings(mechanism: .plain, username: "me", password: .plain("wrong"))
+        }
+        defer { await client.shutdown() }
+        client.start()
+        let log = BufferID.server("test")
+        #expect(await eventually { client.lines(log).contains { $0.text.hasPrefix("Disconnected") } })
+        #expect(client.lines(log).map { $0.text }.filter { $0.contains("SASL") }
+            == ["Disconnected: SASL authentication failed. Use /connect test to try again."])
+    }
+
+    @Test func aRefusedCertificateIsExplained() async throws {
+        let certificate = try NIOSSLCertificate(bytes: Array(TestCertificate.certificate.utf8), format: .pem)
+        let key = try NIOSSLPrivateKey(bytes: Array(TestCertificate.key.utf8), format: .pem)
+        let context = try NIOSSLContext(configuration: .makeServerConfiguration(
+            certificateChain: [.certificate(certificate)], privateKey: .privateKey(key)))
+        let listener = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
+            .childChannelInitializer { child in
+                child.eventLoop.makeCompletedFuture {
+                    try child.pipeline.syncOperations.addHandler(NIOSSLServerHandler(context: context))
+                }
+            }
+            .bind(host: "127.0.0.1", port: 0).get()
+        defer { try? await listener.close() }
+        let (client, _) = makeClient(port: try #require(listener.localAddress?.port)) { $0.servers[0].tls = true }
+        defer { await client.shutdown() }
+        client.start()
+        let log = BufferID.server("test")
+        #expect(await eventually { client.lines(log).contains { $0.text.hasPrefix("Disconnected") } })
+        let line = try #require(client.lines(log).first { $0.text.hasPrefix("Disconnected") })
+        #expect(line.text.hasPrefix("Disconnected: The server's certificate could not be verified."))
+        #expect(!line.text.contains("SSL"))
     }
 }

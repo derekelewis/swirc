@@ -486,6 +486,18 @@ actor ConnectionWorker {
         (try? SocketAddress(ipAddress: host, port: 0)) != nil
     }
 
+    /// Whether TLS failed because the server's certificate was refused. On macOS a wrong host name
+    /// looks like any other refusal, and BoringSSL gives its reason only in the text of the error.
+    private static func isUntrustedCertificate(_ error: any Error) -> Bool {
+        if let error = error as? NIOSSLExtraError { return error == .failedToValidateHostname }
+        switch error as? NIOSSLError {
+        case .unableToValidateCertificate: return true
+        case .handshakeFailed(.sslError(let stack)):
+            return stack.contains { $0.description.contains("CERTIFICATE_VERIFY_FAILED") }
+        default: return false
+        }
+    }
+
     static func describe(_ error: any Error) -> String {
         if let error = error as? ChannelError {
             switch error {
@@ -507,6 +519,10 @@ actor ConnectionWorker {
             // NIO's own description has stray parentheses and names the system call. strerror
             // returns a C string that is copied before anything else can run on this thread.
             return unsafe String(cString: strerror(error.errnoCode))
+        }
+        if isUntrustedCertificate(error) {
+            return "The server's certificate could not be verified. It may be self-signed, expired or for another "
+                + "host name. If you trust this server anyway, set tls_verify = false for it"
         }
         if let error = error as? NIOSSLError {
             return "TLS error: \(error)"
