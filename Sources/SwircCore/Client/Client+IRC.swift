@@ -89,7 +89,7 @@ extension Client {
             startNotify(server)
         case .pong:
             break
-        case .fatal(let reason):
+        case .loginRequired(let reason):
             error(serverBuffer, reason)
         case .message(let message):
             handle(message, server: server)
@@ -283,6 +283,7 @@ extension Client {
             kind = .action
             body = ctcp.argument ?? ""
         }
+        if own { body = Self.hidingPassword(in: body, to: target) }
 
         let destination: BufferID
         let bufferName: String

@@ -123,8 +123,7 @@ unique across all relays while swirc runs.
 
 The token goes only in this message, never in the URL or a header, because proxies log both.
 Any other first request, or none within `authTimeout` seconds, closes the connection with
-4002. A wrong token closes it with 4001, and so does any login while the relay is refusing
-logins after 10 failures in a minute. A login past the relay's `max_clients` closes with 4009.
+4002. A wrong token closes it with 4001. A login past the relay's `max_clients` closes with 4009.
 
 ### sync
 
@@ -772,7 +771,7 @@ from the terminal's.
 | 1003 | A binary frame | Fix the front-end |
 | 1007 | Text that isn't UTF-8 | Fix the front-end |
 | 1009 | A message over 64 KiB | Fix the front-end |
-| 4001 | Wrong token, too many failed logins on this relay, or `/reload` removed or changed the token | Check the token; retry later |
+| 4001 | Wrong token, or `/reload` removed or changed the token | Check the token |
 | 4002 | No `auth` in time, or another request first | Log in first |
 | 4003 | A request past the token's scope, or the token's scope changed | Check the token |
 | 4008 | The front-end fell too far behind | Reconnect and sync with `have` |
@@ -796,7 +795,6 @@ from the terminal's.
 | `list.query` `filter` | 200 characters |
 | A history `cursor` | 64 bytes |
 | Time to log in | 10 seconds |
-| Failed logins | 10 a minute per relay, then every login is refused until the oldest is a minute old |
 | Connections open at once, logged in or not | Twice `max_clients` plus 4, at least 12 |
 
 ## Versions

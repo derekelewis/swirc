@@ -145,20 +145,28 @@ func waitUntil(timeout: Duration = .seconds(5), _ condition: () async -> Bool) a
         #expect(ConnectionWorker.pingToken(serverName: "bad name", host: "10.0.0.1") == "10.0.0.1")
     }
 
-    @Test func wrongSASLPasswordIsFatal() async throws {
+    /// A login service can be down for a minute, so a failed login is tried again, but swirc
+    /// never goes on without it.
+    @Test func failedSASLIsTriedAgain() async throws {
         let server = try await TestIRCServer.start(saslAccounts: ["tester": "secret"])
         defer { await server.stop() }
-        let connection = ServerConnection(settings: settings(
-            port: server.port,
-            sasl: SASLConfiguration(mechanism: .plain(username: "tester", password: "wrong"), required: true)
-        ))
+        func login(_ password: String) -> ConnectionSettings {
+            settings(port: server.port,
+                     sasl: SASLConfiguration(mechanism: .plain(username: "tester", password: password), required: true))
+        }
+        let connection = ServerConnection(settings: login("wrong"))
         defer { connection.shutdown() }
         let reader = EventReader.make(connection.events)
         connection.connect()
         let event = try await reader.next { if case .disconnected = $0 { return true } else { return false } }
         guard case .disconnected(let reason, let reconnect) = event else { return }
         #expect(reason.contains("SASL authentication failed"))
-        #expect(reconnect == nil)
+        #expect(reconnect != nil)
+        #expect(await server.state.registeredNicks.isEmpty)
+        #expect(!(await server.state.receivedLines.contains("CAP END")))
+
+        connection.update(settings: login("secret"))
+        _ = try await reader.next(timeout: .seconds(15), where: isRegistered)
     }
 
     /// Shutting down while the TCP connect is under way must not crash when the connect then

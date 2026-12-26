@@ -167,7 +167,8 @@ users can read it.
 
 Other server keys: `tls_verify` (default true), `tls_client_key` (when the key is not in the
 certificate file), `autoconnect`, `log`, `quit_message`, `reconnect`, `user`, `realname`,
-`alt_nicks`, `sasl_required` (default true: give up rather than connect without logging in).
+`alt_nicks`, `sasl_required` (default true: when the login fails, disconnect
+and try again later rather than go on without it).
 
 ### Reloading the config
 
@@ -449,8 +450,8 @@ scope = "read"
   positions and notifications but no lines, for a push-notification service.
 - **Browsers.** A connection that sends an `Origin` header must come from a page listed in
   `allowed_origins` (empty by default). Programs that are not browsers send none.
-- **Logins.** After 10 failed logins within a minute, a relay refuses every login until the
-  minute has passed. Logins and failures show in the status window. A relay keeps at most twice
+- **Logins.** Logins and failures show in the status window. If `/reload` can't read a token, a
+  running relay says so and keeps the tokens it has. A relay keeps at most twice
   `max_clients` plus 4 connections open (at least 12), counting ones that have not logged in
   yet, and closes any more at once.
 
