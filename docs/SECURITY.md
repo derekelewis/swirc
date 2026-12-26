@@ -9,9 +9,7 @@ talks to servers you chose. Treat everything that arrives from IRC as hostile. T
 the keyboard, their config file and their account as trusted. Prefer protection nobody notices,
 warn rather than refuse, and don't add a guard unless you can name who it stops.
 
-The code is not the standard. Some of it is stricter than this document asks for
-([the list](#where-the-code-is-stricter-than-this)), so "swirc already does it" is no reason to
-do more of the same.
+The code is not the standard. "swirc already does it" is no reason to do more of the same.
 
 ## What is worth protecting
 
@@ -88,7 +86,8 @@ These earn their place. Don't weaken them without saying so in the pull request.
 - **TLS is on and certificates are verified by default**, for configured servers and `/connect`.
   `tls = false`, `tls_verify = false` and `-notls` are there for those who mean it, and so is a
   plain port 6667 typed by hand.
-- **`sasl_required` defaults to true.** Going on without logging in can show your host to a channel.
+- **`sasl_required` defaults to true.** SASL itself is optional, and this only applies to a server
+  where you set it up. There, going on without logging in can show your host to a channel.
 - **Secrets can stay out of the config.** Every password can come from the environment or a
   command. swirc warns when others can read a file with a plain password, and still starts.
 - **Logs, tokens and relay sockets are readable only by you.**
@@ -110,25 +109,6 @@ Please don't raise these again without something new.
 - Read markers aren't saved.
 - Relay tokens are long-lived shared secrets: no accounts, expiry or sessions.
 - Dependency updates wait seven days (security fixes don't), and actions are pinned by commit.
-
-## Where the code is stricter than this
-
-Existing behavior that fails the rules above. Each is waiting for its own change. Until then, don't
-copy the pattern and don't build on it.
-
-| Today | Why it is too much | Instead |
-| --- | --- | --- |
-| With a relay on a non-loopback address and no certificate, swirc won't start at all | A VPN such as WireGuard or Tailscale, or a proxy on another machine, already encrypts. Rules 3 and 4 | Keep TLS as the default, allow an explicit `tls = false`, and warn at startup |
-| Ten failed relay logins in a minute lock out everyone, right token included | Guessing a long random token is hopeless at any speed, but anyone who can connect can keep you out. Rule 5 | Drop the lockout, keep the notes about failed logins |
-| If a token can't be read on `/reload`, the running relay stops | A keychain prompt you missed disconnects your phone, while any other mistake in the file changes nothing | Show the error and keep the tokens in use |
-| A failed SASL login stops reconnecting | When a network's login service is down for a minute, you stay offline until you notice | Still never connect without logging in, but keep trying, with backoff |
-| Every paste of two or more lines asks first | irssi asks only above five lines. A prompt you always confirm protects nothing | Raise `paste_confirm_lines` to 5 |
-| Our own SHA-256, only to compare relay tokens | Hand-written crypto to hide a token's length | A short constant-time comparison |
-| Two caps on relay connections that haven't logged in, on top of the login timeout | One cap already protects the file descriptors. Rule 6 | Keep `ConnectionGate` |
-
-One gap runs the other way. `/msg NickServ identify <password>` without a NickServ window open shows
-the password in the current channel's window and writes it to that channel's log. That
-is an ordinary habit with a real cost, so it is worth fixing: hide the password in the line shown.
 
 ## Reviewing a change
 
