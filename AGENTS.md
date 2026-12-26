@@ -7,7 +7,7 @@ swirc is a minimalistic Swift IRC client for the terminal. Read these before you
 - [docs/SECURITY.md](docs/SECURITY.md): the threat model. Read it before you add a guard, limit, prompt or
   refusal, and before you report a security finding.
 
-If the code and these documents disagree, the documents say where we are going. Don't take existing
-strictness as the standard to match.
+Some existing checks are stricter than these documents call for. Follow the documents, not the existing
+code.
 
 Build with `swift build` and test with `swift test` (Swift 6.4). Strict memory safety warnings are errors.
