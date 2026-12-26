@@ -33,8 +33,8 @@ swift_in_docker() {
         root sh -c 'nohup dockerd >/tmp/dockerd.log 2>&1 &'
         wait_until 30 docker root docker info || die "dockerd did not start, see /tmp/dockerd.log"
     fi
-    mkdir -p "$V/build" "$V/home"
-    root chown 65534:65534 "$V/build" "$V/home"
+    mkdir -p "$V/build" "$V/build-tests" "$V/home"
+    root chown 65534:65534 "$V/build" "$V/build-tests" "$V/home"
     # Host networking and the CA file let SwiftPM clone the dependencies through a cloud session's proxy.
     root docker run --rm --init --network host --user 65534:65534 \
         -e HOME="$V/home" -e HTTPS_PROXY="${HTTPS_PROXY:-}" -e GIT_SSL_CAINFO=/ca.crt \
@@ -194,8 +194,9 @@ shot() {
 }
 
 case ${1:-} in
+    # Tests can't be linked statically, so they have their own build folder.
     build) swift_in_docker swift build --scratch-path "$V/build" --static-swift-stdlib ;;
-    test) shift; swift_in_docker swift test --scratch-path "$V/build" "$@" ;;
+    test) shift; swift_in_docker swift test --scratch-path "$V/build-tests" "$@" ;;
     up) servers_up ;;
     down) servers_down ;;
     start) shift; start "$@" ;;

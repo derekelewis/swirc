@@ -105,7 +105,7 @@ down                     stop everything
 | `IRCProtocol`, `IRCNetwork` | `up` and `start` do TLS, SASL and capabilities; `cut othernet`, then `restore othernet`, for reconnecting |
 | `TerminalUI`, drawing | `keys`, `paste`, `shot` at 110x32 and at 80x24; `say bob "PRIVMSG #swift :$(printf '\00304red\003 \002bold\002 日本語 👍')"` |
 | Commands, windows | `type`, in a channel, in the merged window (`keys M-2`, `C-x` changes target) and in `status` |
-| Channel list | `type /list`, then `keys r o o m 0 7`, `keys M-s`, `keys Enter` |
+| Channel list | `type /list`, `wait 'of 32'`, `keys r o o m 0 7`, `wait '1 of 32'`, `keys Enter`, `wait 'joined #room07'`; `keys M-s` changes the sort |
 | Notify, highlights | `say carol CONNECT` (carol is on the notify list); a message with `tester` or `deploy` in it |
 | Logs, scrollback | files under `/tmp/swirc-verify/logs`; `/quit` and `start` reads them back |
 | Aliases, ignores | `type '/alias hi /say hello $0'`; saved in `/tmp/swirc-verify/state/swirc/state.json` |
@@ -137,8 +137,8 @@ to get the good config back.
 .claude/skills/verify/verify.sh test
 ```
 
-`swirc exited with` anything else is a crash or an error: show it. The first `test` builds the tests, about 2 minutes;
-the tests themselves take under half a minute.
+`swirc exited with` anything else is a crash or an error: show it. `test` has its own build folder, so the first one
+takes another 2 minutes; the tests themselves take under half a minute.
 
 ## Good to know
 
@@ -146,6 +146,9 @@ the tests themselves take under half a minute.
   on screen before it is sent. So use `wait`, not `sleep`, and check `people.log` for what really went out.
 - `wait` also matches text that was already on the screen. Wait for something new.
 - A `/join` moves you to the new window when the server answers, not when you type it. Wait for "You have joined".
+- All windows share one input line. Text left in it, such as a filter typed in the channel list, comes along when
+  you change windows, and the next `type` is added to it. Clear it with `keys C-u`.
+- `Enter` in the channel list does nothing until the list has loaded.
 - After `start`, logs from the last run are read back in, dimmed. Use `up` for a clean slate.
 - Can't start? `/tmp/dockerd.log` for Docker, `/tmp/swirc-verify/irc/*.log` for the servers,
   `/tmp/swirc-verify/people.log` for the people.
