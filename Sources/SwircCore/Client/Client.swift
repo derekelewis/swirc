@@ -72,7 +72,14 @@ public final class Client {
     /// Tells front-ends which run their buffer and line ids belong to.
     let runID = Client.makeRunID()
 
-    var editor = LineEditor()
+    /// The input line of the focused window: the channel list has its own, every other window shares one.
+    var editor: LineEditor {
+        get { focusedChannelList?.editor ?? lineEditor }
+        set {
+            if let list = focusedChannelList { list.editor = newValue } else { lineEditor = newValue }
+        }
+    }
+    var lineEditor = LineEditor()
     var completion: CompletionState?
     /// A paste waiting for the user to send or cancel it.
     var pendingPaste: PendingPaste?
@@ -476,6 +483,12 @@ public final class Client {
     var currentTarget: BufferID? {
         if let commandContext { return buffers[commandContext.target] != nil ? commandContext.target : nil }
         return focusedWindow.activeTarget
+    }
+
+    /// The channel list the focused window shows, if it shows one.
+    var focusedChannelList: ChannelListState? {
+        guard case .channelList(let server)? = focusedWindow.activeTarget else { return nil }
+        return servers[server]?.channelList
     }
 
     /// The server commands apply to: the relay command's, or the focused window's.

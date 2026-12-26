@@ -1,6 +1,7 @@
 import Foundation
 import IRCProtocol
 import RelayProtocol
+import TerminalUI
 
 /// A fixed-capacity buffer that drops its oldest elements. Storage grows as elements arrive,
 /// so a window with a large `scrollback_lines` and little history costs little memory.
@@ -412,7 +413,20 @@ final class ChannelListState {
     var receiving = false
     // The TUI browser's own state.
     var sort: Sort = .users
-    var filter = ""
+    /// The browser's own input line. What is typed there is the filter, and it stays with the list
+    /// when the user goes to another window.
+    var editor = LineEditor() {
+        didSet {
+            guard editor.characters != oldValue.characters else { return }
+            selected = 0
+            scroll = 0
+            dirty = true
+        }
+    }
+    var filter: String {
+        get { editor.text }
+        set { editor.setText(newValue) }
+    }
     var minUsers = 0
     var maxUsers: Int?
     var selected = 0

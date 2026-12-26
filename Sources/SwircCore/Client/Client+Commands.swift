@@ -654,7 +654,6 @@ extension Client {
             window.activeTarget = id
             focus(window)
         }
-        editor.setText(list.filter)
         if fetch { fetchChannelList(server, minUsers: list.minUsers) }
     }
 

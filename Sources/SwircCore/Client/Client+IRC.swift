@@ -78,7 +78,8 @@ extension Client {
             info(serverBuffer, "SASL authentication succeeded\(account.map { " as \u{02}\($0)\u{02}" } ?? "")")
         case .saslFailed(let reason):
             server.loginFailed = true
-            error(serverBuffer, "SASL authentication failed: \(reason)")
+            // When the login is required the connection closes, and the "Disconnected" line says this.
+            if server.config.sasl?.required != true { error(serverBuffer, reason) }
         case .registered(let nick):
             server.nick = nick
             server.status = .connected
@@ -97,8 +98,8 @@ extension Client {
             startNotify(server)
         case .pong:
             break
-        case .loginRequired(let reason):
-            error(serverBuffer, reason)
+        case .loginRequired:
+            break // The connection closes, and the "Disconnected" line gives the reason.
         case .message(let message):
             handle(message, server: server)
         }

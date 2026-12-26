@@ -455,6 +455,50 @@ extension Client {
         #expect(client.currentTarget == .channel(server: "test", name: "#other"))
     }
 
+    /// The channel list has its own input line: its filter must not follow the user to a channel,
+    /// where Enter would send it.
+    @Test func channelListFilterStaysInTheList() async throws {
+        let server = try await TestIRCServer.start()
+        defer { await server.stop() }
+        let (client, _) = makeClient(port: server.port, channels: ["#big", "#small"])
+        defer { await client.shutdown() }
+        client.start()
+        #expect(await eventually { client.servers["test"]?.channel("#small")?.joined == true })
+        client.type("/list")
+        let list = try #require(client.servers["test"]?.channelList)
+        #expect(await eventually { !list.receiving && list.entries.count == 2 })
+        let listWindow = client.focusedWindow
+        let channel = try #require(client.windows(containing: .channel(server: "test", name: "#big")).first)
+        func press(_ text: String) {
+            for ch in text { client.handleInput(.key(KeyPress(.character(ch)))) }
+        }
+
+        press("small")
+        client.focus(channel)
+        #expect(client.editor.isEmpty)
+        client.handleInput(.key(KeyPress(.enter)))
+        #expect(client.lines(.channel(server: "test", name: "#big")).allSatisfy { $0.kind != .message })
+
+        // Each keeps its own text, both ways.
+        press("half a message")
+        client.focus(listWindow)
+        #expect(client.editor.text == "small")
+        #expect(list.visibleEntries().map { list.entries[$0].name } == ["#small"])
+        client.handleInput(.paste("x"))
+        #expect(list.visibleEntries().isEmpty)
+        client.focus(channel)
+        #expect(client.editor.text == "half a message")
+
+        // A command run from the list clears the filter and is in the other windows' history.
+        client.focus(listWindow)
+        client.handleInput(.key(KeyPress(.character("u"), .control)))
+        client.type("/window goto 1")
+        #expect(client.focusedWindow === client.statusWindow)
+        #expect(list.filter.isEmpty)
+        client.handleInput(.key(KeyPress(.up)))
+        #expect(client.editor.text == "/window goto 1")
+    }
+
     @Test func tabCompletesNicksChannelsAndCommands() async throws {
         let server = try await TestIRCServer.start()
         defer { await server.stop() }
