@@ -189,7 +189,8 @@ Names are those of the config file: the table, a dot and the key, with `servers.
 server. `Tab` completes them. On and off settings take `on` or `off`. A list is words separated by
 spaces, with double quotes around one that has a space in it, and `""` is an empty value. A value
 the config file wouldn't accept is refused with the reason. Changes apply as they do on `/reload`,
-so connection settings wait for the next connect. Passwords show as `***`.
+so connection settings wait for the next connect. Passwords show as `***`,
+and `perform` only as a count, since its commands can hold passwords.
 
 `/save` changes only the lines of the settings you changed and leaves your comments and everything
 else alone. A list you changed goes on one line. If it can't make a change safely, it says so and

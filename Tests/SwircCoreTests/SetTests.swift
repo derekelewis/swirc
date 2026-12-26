@@ -102,7 +102,18 @@ import Testing
         let shown = run(client, "/set servers.libera") + run(client, "/set servers.libera.password hunter2new")
             + run(client, "/set password") + run(client, "/set") + run(client, "/set servers.libera.perform") + run(client, "/save")
         #expect(!shown.contains { $0.contains("hunter") })
-        #expect(shown.contains { $0.contains("NickServ IDENTIFY ***") })
+        #expect(shown.contains { $0.hasPrefix("servers.libera.perform = (1 set, not shown") })
+        for command in ["/ns IDENTIFY hunter2", "\"NS IDENTIFY hunter2\"", "/msg NickServ IDENTIFY hunter2"] {
+            #expect(!run(client, "/set servers.libera.perform \(command)").contains { $0.contains("hunter") })
+        }
+        _ = run(client, "/save")
+
+        // Nor when the file is written in a way /save can't edit.
+        file.write("servers = [{ name = \"libera\", host = \"h\" }]\n")
+        _ = run(client, "/set servers.libera.password hunter2")
+        #expect(run(client, "/save").first
+            == "Not saved: can't change servers.libera.password in config.toml as it is written; change it there by hand")
+        file.write(text)
 
         // One form of a password takes the place of another.
         _ = run(client, "/set servers.libera.password_env IRC_PASSWORD")
@@ -220,7 +231,7 @@ import Testing
         quit_message = "q"
         """)
         for setting in config.settings {
-            guard setting.value != nil else { continue }
+            guard setting.value != nil, setting.path.last != "perform" else { continue }
             let changed = try config.changing(setting, to: setting.parse(setting.shown))
             #expect(changed.setting(named: setting.name)?.value == setting.value, "\(setting.name)")
         }

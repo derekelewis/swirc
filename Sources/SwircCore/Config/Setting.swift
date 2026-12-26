@@ -76,9 +76,10 @@ struct Setting {
         case .boolean(let on): return on ? "on" : "off"
         case .array(let items):
             if items.isEmpty { return "\"\"" }
+            // Any of them can be a login, through an alias or a service we don't know.
+            if path.last == "perform" { return "(\(items.count) set, not shown because they can hold passwords)" }
             return items.map { item in
-                guard case .string(let raw) = item else { return item.source }
-                let text = path.last == "perform" ? Self.hidingNickServPassword(in: raw) : raw
+                guard case .string(let text) = item else { return item.source }
                 return text.isEmpty || text.contains(where: { $0 == " " || $0 == "\"" }) ? Self.quoted(text) : text
             }.joined(separator: " ")
         default: return value.source
@@ -122,14 +123,6 @@ struct Setting {
         if quoted { return nil }
         if let word { words.append(word) }
         return words
-    }
-
-    /// `/msg NickServ IDENTIFY secret` and its raw forms, without the password.
-    static func hidingNickServPassword(in command: String) -> String {
-        guard let name = command.range(of: "nickserv", options: .caseInsensitive),
-              let start = command[name.upperBound...].firstIndex(where: { $0 == " " }) else { return command }
-        let rest = command[start...].drop { $0 == " " || $0 == ":" }
-        return command[..<rest.startIndex] + Client.hidingPassword(in: String(rest), to: "nickserv")
     }
 }
 
@@ -264,28 +257,44 @@ extension Config {
             return (path: setting.path, value: change.value)
         }
         // New values first, so that one replacing another form of a password lands next to it.
-        let edited = try TOML.edit(text, edits.filter { $0.value != nil } + edits.filter { $0.value == nil })
+        let edited: String
+        do {
+            edited = try TOML.edit(text, edits.filter { $0.value != nil } + edits.filter { $0.value == nil })
+        } catch let error as TOMLEditError {
+            let name = onDisk.settings.first { $0.path == error.path }?.name ?? error.path.joined(separator: ".")
+            throw ConfigError("can't change \(name) in \(fileName) as it is written; change it there by hand")
+        }
         _ = try parse(edited, fileName: fileName)
 
         if exists {
             // Moved into place whole, with the permissions the file had.
             let mode = try manager.attributesOfItem(atPath: url.path)[.posixPermissions]
             let temporary = url.deletingLastPathComponent().appendingPathComponent(".\(fileName).\(UUID().uuidString)")
-            guard manager.createFile(atPath: temporary.path, contents: Data(edited.utf8), attributes: [.posixPermissions: mode ?? 0o600]) else {
-                throw ConfigError("cannot write in \(temporary.deletingLastPathComponent().path)")
-            }
             do {
+                try writePrivately(edited, to: temporary)
+                try manager.setAttributes([.posixPermissions: mode ?? 0o600], ofItemAtPath: temporary.path)
                 _ = try manager.replaceItemAt(url, withItemAt: temporary)
             } catch {
                 try? manager.removeItem(at: temporary)
-                throw ConfigError("cannot write \(url.path): \(error.localizedDescription)")
+                throw (error as? ConfigError) ?? ConfigError("cannot write \(url.path): \(error.localizedDescription)")
             }
         } else {
             try? manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
                                          attributes: [.posixPermissions: 0o700])
-            guard manager.createFile(atPath: url.path, contents: Data(edited.utf8), attributes: [.posixPermissions: 0o600]) else {
-                throw ConfigError("cannot write \(url.path)")
-            }
+            try writePrivately(edited, to: url)
         }
+    }
+
+    /// Makes a file only the user can read. It is private before the text goes in, because
+    /// `createFile` sets the permissions after writing.
+    private static func writePrivately(_ text: String, to url: URL) throws {
+        let manager = FileManager.default
+        guard manager.createFile(atPath: url.path, contents: Data(), attributes: [.posixPermissions: 0o600]) else {
+            throw ConfigError("cannot write in \(url.deletingLastPathComponent().path)")
+        }
+        try manager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        let handle = try FileHandle(forWritingTo: url)
+        defer { try? handle.close() }
+        try handle.write(contentsOf: Data(text.utf8))
     }
 }

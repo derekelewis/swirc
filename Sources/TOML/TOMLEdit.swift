@@ -13,16 +13,13 @@ struct Statement {
     var end: Int
 }
 
-/// Why `TOML.edit` left a document alone.
+/// Why `TOML.edit` left a document alone. It doesn't quote the value, which can be a password.
 public struct TOMLEditError: Error, CustomStringConvertible, Equatable, Sendable {
-    /// The key that could not be changed, and the line to write by hand (nil to remove it).
+    /// The key that could not be changed.
     public let path: [String]
-    public let line: String?
 
     public var description: String {
-        let key = path.joined(separator: ".")
-        guard let line else { return "can't remove \(key) from the file as it is written; remove it by hand" }
-        return "can't change \(key) in the file as it is written; set \(line) there by hand"
+        "can't change \(path.joined(separator: ".")) in the file as it is written; change it there by hand"
     }
 }
 
@@ -35,7 +32,7 @@ extension TOML {
     public static func edit(_ text: String, _ changes: [(path: [String], value: TOMLValue?)]) throws -> String {
         var text = text
         for (path, value) in changes {
-            let failure = TOMLEditError(path: path, line: value.map { "\(quotedKey(path[path.count - 1])) = \($0.source)" })
+            let failure = TOMLEditError(path: path)
             var expected = try parse(text)
             guard expected.set(value, at: path) else { throw failure }
             let edited = try editOne(text, path, value)
