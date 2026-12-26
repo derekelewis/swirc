@@ -546,8 +546,12 @@ public final class Client {
                 self.error(.server(server.name), "Cannot connect to \(server.name): \(error)")
                 return
             }
-        } else if let settings = try? connectionSettings(for: server) {
-            server.connection?.update(settings: settings)
+        } else {
+            do {
+                server.connection?.update(settings: try connectionSettings(for: server))
+            } catch {
+                self.error(.server(server.name), "\(error); trying with the settings \(server.name) had")
+            }
         }
         server.userRequestedDisconnect = false
         server.status = .connecting

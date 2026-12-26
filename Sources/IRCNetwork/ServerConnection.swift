@@ -137,7 +137,8 @@ actor ConnectionWorker {
     private var serverName: String?
     private var registered = false
     private var closeReason: String?
-    private var fatal = false
+    /// SASL was required and failed: the connection is closing, and nothing more is read from it.
+    private var loginFailed = false
 
     init(settings: ConnectionSettings, group: any EventLoopGroup, events: AsyncStream<ConnectionEvent>.Continuation) {
         self.settings = settings
@@ -219,7 +220,7 @@ actor ConnectionWorker {
             attempt += 1
             events.yield(.connecting(attempt: attempt))
             closeReason = nil
-            fatal = false
+            loginFailed = false
             registered = false
 
             var reason: String
@@ -232,7 +233,6 @@ actor ConnectionWorker {
             let wasRegistered = registered
             teardown()
 
-            if fatal { wantConnected = false }
             if wasRegistered { failures = 0 }
             failures += 1
 
@@ -329,15 +329,15 @@ actor ConnectionWorker {
         outstandingPing = nil
     }
 
-    private func close(reason: String, fatal: Bool = false) {
+    private func close(reason: String) {
         if closeReason == nil { closeReason = reason }
-        if fatal { self.fatal = true }
         channel?.close(promise: nil)
     }
 
     // MARK: Inbound
 
     private func receive(_ message: IRCMessage) {
+        guard !loginFailed else { return }
         lastReceived = clock.now
         if message.command == Numeric.welcome, let source = message.source, source.user == nil, source.host == nil {
             serverName = source.nick
@@ -360,10 +360,13 @@ actor ConnectionWorker {
                     continue
                 case .registered:
                     registered = true
-                case .fatal(let reason):
+                case .loginRequired(let reason):
+                    // Never go on without the login: what follows, such as being registered,
+                    // is dropped. The next attempt comes after the usual backoff.
+                    loginFailed = true
                     events.yield(.session(event))
-                    close(reason: reason, fatal: true)
-                    continue
+                    close(reason: reason)
+                    return
                 default:
                     break
                 }

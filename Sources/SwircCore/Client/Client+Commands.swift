@@ -119,8 +119,27 @@ extension Client {
             let payload = action ? CTCPMessage(command: "ACTION", argument: chunk).encoded : chunk
             send(server, IRCMessage(notice ? "NOTICE" : "PRIVMSG", buffer.name, payload))
             addLine(target, kind: action ? .action : (notice ? .notice : .message), nick: server.nick, prefix: prefix,
-                    text: chunk, own: true)
+                    text: Self.hidingPassword(in: chunk, to: buffer.name), own: true)
         }
+    }
+
+    /// NickServ commands that take a password, on the services networks commonly run.
+    private nonisolated static let passwordCommands: Set<String> = [
+        "IDENTIFY", "ID", "LOGIN", "REGISTER", "GHOST", "RECOVER", "RELEASE", "REGAIN", "GROUP", "DROP", "SETPASS",
+    ]
+
+    /// What to show and log for `text` sent to `target`: a NickServ command that takes a
+    /// password keeps its name and loses the rest, and anything else stays as it is.
+    nonisolated static func hidingPassword(in text: String, to target: String) -> String {
+        // Services also answer to NickServ@<their server>.
+        guard target.prefix(while: { $0 != "@" }).lowercased() == "nickserv" else { return text }
+        let words = text.split(separator: " ", maxSplits: 2)
+        guard let command = words.first?.uppercased(), words.count > 1 else { return text }
+        if passwordCommands.contains(command) { return "\(words[0]) ***" }
+        if command == "SET", words.count > 2, ["PASSWORD", "PASS"].contains(words[1].uppercased()) {
+            return "\(words[0]) \(words[1]) ***"
+        }
+        return text
     }
 
     // MARK: Commands
@@ -270,7 +289,7 @@ extension Client {
             } else {
                 for chunk in MessageSplitter.split(text, maxBytes: server.messageBudget(target: target)) {
                     guard send(server, IRCMessage("PRIVMSG", target, chunk)) else { return }
-                    addLine(out, kind: .info, text: "→ *\(target)* \(chunk)")
+                    addLine(out, kind: .info, text: "→ *\(target)* \(Self.hidingPassword(in: chunk, to: target))")
                 }
             }
         case "query", "q":
@@ -291,7 +310,7 @@ extension Client {
             guard let server = needServer(), words.count >= 2 else { error(out, "Usage: /notice <target> <text>"); return }
             let text = String(args.dropFirst(words[0].count).drop { $0 == " " })
             guard send(server, IRCMessage("NOTICE", words[0], text)) else { return }
-            addLine(out, kind: .info, text: "→ -\(words[0])- \(text)")
+            addLine(out, kind: .info, text: "→ -\(words[0])- \(Self.hidingPassword(in: text, to: words[0]))")
         case "ctcp":
             guard let server = needServer(), words.count >= 2 else { error(out, "Usage: /ctcp <target> <command> [args]"); return }
             let argument = words.count > 2 ? words.dropFirst(2).joined(separator: " ") : nil

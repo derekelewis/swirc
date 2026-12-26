@@ -45,6 +45,41 @@ import TerminalUI
         return Array(await server.state.receivedLines.dropFirst(before))
     }
 
+    /// A password fixed after a failed login is used without a restart or a config change.
+    @Test(arguments: ["/connect test", "/reload"])
+    func fixedPasswordIsReadAgain(command: String) async throws {
+        let server = try await TestIRCServer.start(saslAccounts: ["me": "right"])
+        defer { await server.stop() }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("swirc-sasl-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: file) }
+        try "wrong".write(toFile: file, atomically: true, encoding: .utf8)
+        let (client, _) = makeClient(port: server.port, channels: ["#a"]) {
+            $0.servers[0].reconnect = true
+            var sasl = SASLSettings(mechanism: .plain)
+            sasl.username = "me"
+            sasl.password = .command("cat \(file)")
+            $0.servers[0].sasl = sasl
+        }
+        client.start()
+        func waiting() -> Bool {
+            if case .waitingToReconnect? = client.servers["test"]?.status { return true }
+            return false
+        }
+        #expect(await eventually { waiting() })
+        #expect(client.lines(.server("test")).last?.text.contains("/connect test or /reload reads it again") == true)
+
+        try "right".write(toFile: file, atomically: true, encoding: .utf8)
+        if command == "/reload" {
+            #expect(client.apply(client.config) == ["test: the next reconnect uses the new settings"])
+        } else {
+            client.type(command)
+        }
+        #expect(await joins(client, "#a"))
+        #expect(client.servers["test"]?.loginFailed == false)
+        #expect(client.apply(client.config).isEmpty)
+        await client.shutdown()
+    }
+
     @Test func connectLeavesALiveConnectionAlone() async throws {
         let server = try await TestIRCServer.start()
         defer { await server.stop() }

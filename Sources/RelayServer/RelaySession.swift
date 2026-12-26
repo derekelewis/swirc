@@ -168,9 +168,6 @@ final class RelaySession {
     ]
 
     private func authenticate(_ request: Request) {
-        guard !server.loginsSuspended() else {
-            return close(.wrongToken, reason: "too many failed logins; try again later")
-        }
         guard case .string(let token)? = request.fields["token"], token.utf8.count <= 1024 else {
             server.loginFailed(self, reason: "no token")
             return close(.wrongToken, reason: "wrong token")

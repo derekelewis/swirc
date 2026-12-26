@@ -66,7 +66,7 @@ public struct SessionConfiguration: Sendable, Equatable {
 public enum SessionEvent: Sendable, Equatable {
     case capabilitiesChanged(enabled: Set<String>)
     case saslSucceeded(account: String?)
-    /// Logging in failed, and the connection goes on without it. When SASL is required, `fatal` comes instead.
+    /// The server refused the login. When SASL is required, `loginRequired` follows.
     case saslFailed(reason: String)
     /// Registration finished (001); `nick` is the nick the server assigned.
     case registered(nick: String)
@@ -75,8 +75,8 @@ public enum SessionEvent: Sendable, Equatable {
     case motdFinished
     /// A PONG answer to one of our PINGs, carrying its token.
     case pong(token: String)
-    /// The connection must be dropped and not retried (for example required SASL failed).
-    case fatal(reason: String)
+    /// SASL is required and the login did not happen, so the connection must be dropped.
+    case loginRequired(reason: String)
     /// Any message the session does not consume itself.
     case message(IRCMessage)
 }
@@ -185,12 +185,11 @@ public struct IRCSession: Sendable {
             // Many servers' own text already starts with these words.
             let text = message.params.last ?? ""
             let reason = text.lowercased().hasPrefix("sasl authentication") ? text : "SASL authentication failed: \(text)"
-            var out: [SessionOutput] = [.event(.message(message))]
+            var out: [SessionOutput] = [.event(.message(message)), .event(.saslFailed(reason: reason))]
             if configuration.sasl?.required == true {
                 out.append(.send(IRCMessage("AUTHENTICATE", "*")))
-                out.append(.event(.fatal(reason: reason)))
+                out.append(.event(.loginRequired(reason: reason)))
             } else {
-                out.append(.event(.saslFailed(reason: reason)))
                 out += endCapabilityNegotiation()
             }
             return out
@@ -200,7 +199,7 @@ public struct IRCSession: Sendable {
             if let assigned = message.param(0) { nick = assigned }
             var out: [SessionOutput] = []
             if let sasl = configuration.sasl, sasl.required, saslState != .succeeded {
-                out.append(.event(.fatal(reason: "The server finished registration without SASL authentication")))
+                out.append(.event(.loginRequired(reason: "The server finished registration without SASL authentication")))
             }
             out.append(.event(.registered(nick: nick)))
             out.append(.event(.message(message)))
@@ -305,10 +304,10 @@ public struct IRCSession: Sendable {
                 if supported {
                     wanted.append("sasl")
                 } else if sasl.required {
-                    return [.event(.fatal(reason: "The server does not offer SASL \(sasl.mechanism.name) (offers \(mechanisms))"))]
+                    return [.event(.loginRequired(reason: "The server does not offer SASL \(sasl.mechanism.name) (offers \(mechanisms))"))]
                 }
             } else if sasl.required {
-                return [.event(.fatal(reason: "The server does not support SASL"))]
+                return [.event(.loginRequired(reason: "The server does not support SASL"))]
             }
         }
         let lines = requestLines(wanted)
@@ -342,7 +341,7 @@ public struct IRCSession: Sendable {
                 return [.send(IRCMessage("AUTHENTICATE", sasl.mechanism.name))]
             }
             if sasl.required {
-                return [.event(.fatal(reason: "The server refused the sasl capability"))]
+                return [.event(.loginRequired(reason: "The server refused the sasl capability"))]
             }
         }
         return endCapabilityNegotiation()

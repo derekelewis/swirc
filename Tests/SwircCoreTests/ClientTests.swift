@@ -718,6 +718,54 @@ extension Client {
         #expect((attributes[.posixPermissions] as? NSNumber)?.intValue == 0o600)
     }
 
+    @Test func nickServPasswordsAreHidden() {
+        func hidden(_ text: String, _ target: String = "NickServ") -> String { Client.hidingPassword(in: text, to: target) }
+        #expect(hidden("identify hunter2") == "identify ***")
+        #expect(hidden("IDENTIFY me hunter2", "nickserv@services.libera.chat") == "IDENTIFY ***")
+        #expect(hidden("REGISTER hunter2 me@example.com") == "REGISTER ***")
+        #expect(hidden("ghost me hunter2") == "ghost ***")
+        #expect(hidden("set password hunter2") == "set password ***")
+        // Nothing secret in these.
+        #expect(hidden("set enforce on") == "set enforce on")
+        #expect(hidden("info me") == "info me")
+        #expect(hidden("identify") == "identify")
+        #expect(hidden("identify hunter2", "bob") == "identify hunter2")
+        #expect(hidden("identify hunter2", "#nickserv") == "identify hunter2")
+    }
+
+    /// The server gets the password; the screen and the logs don't, with a NickServ window or without.
+    @Test func nickServPasswordsStayOutOfWindowsAndLogs() async throws {
+        let server = try await TestIRCServer.start()
+        defer { await server.stop() }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("swirc-logs-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        let (client, _) = makeClient(port: server.port, channels: ["#a"]) { config in
+            config.logging.enabled = true
+            config.logging.directory = dir
+        }
+        client.start()
+        #expect(await eventually { client.servers["test"]?.channel("#a")?.joined == true })
+        client.focus(client.windows(containing: a)[0])
+        client.type("/msg NickServ identify hunter2")
+        #expect(client.lines(a).last?.text == "→ *NickServ* identify ***")
+        client.type("/notice NickServ identify hunter3")
+        #expect(client.lines(a).last?.text == "→ -NickServ- identify ***")
+        client.type("/query NickServ")
+        client.type("identify hunter4")
+        let query = BufferID.query(server: "test", nick: "nickserv")
+        #expect(client.lines(query).last?.text == "identify ***")
+        #expect(await received(server, "PRIVMSG NickServ :identify hunter2"))
+        #expect(await received(server, "NOTICE NickServ :identify hunter3"))
+        #expect(await received(server, "PRIVMSG NickServ :identify hunter4"))
+        await client.shutdown()
+
+        let files = FileManager.default.enumerator(atPath: dir)?.compactMap { $0 as? String }.filter { $0.hasSuffix(".log") } ?? []
+        #expect(files.contains { $0.hasPrefix("test/#a/") })
+        for file in files {
+            #expect(!(try String(contentsOfFile: dir + "/" + file, encoding: .utf8)).contains("hunter"), "\(file)")
+        }
+    }
+
     @Test func ctcpVersionIsNotAnsweredByDefault() async throws {
         let server = try await TestIRCServer.start()
         defer { await server.stop() }

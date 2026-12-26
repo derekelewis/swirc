@@ -56,9 +56,6 @@ public final class RelayServer {
 
     private var lastFailureNote: Date?
     private var suppressedFailures = 0
-    /// When recent logins failed, oldest first, for the login limit.
-    private var failureTimes: [ContinuousClock.Instant] = []
-    private var refusingLogins = false
 
     /// Client ids are unique across every relay of this swirc process.
     private static var nextClientID = 1
@@ -377,10 +374,6 @@ public final class RelayServer {
 
     private func accept(_ connection: RelayConnection) {
         guard running, host != nil else { return connection.close(.goingAway) }
-        // Connections that have not logged in yet are capped too, so idle sockets cannot pile up.
-        guard sessions.count(where: { $0.state == .awaitingAuth }) < max(4, settings.maxClients) else {
-            return connection.close(.tooManyClients, reason: "too many clients")
-        }
         let session = RelaySession(id: Self.nextClientID, connection: connection, server: self,
                                    peer: Self.describePeer(connection.channel.remoteAddress), now: Date())
         Self.nextClientID += 1
@@ -415,23 +408,9 @@ public final class RelayServer {
         host?.relayClientsChanged()
     }
 
-    /// True while too many logins failed recently: then every login is refused, right token
-    /// or not, until the oldest failure is `loginFailureWindow` old. Front-ends retry with
-    /// backoff, so a real one gets back in soon after.
-    func loginsSuspended() -> Bool {
-        let cutoff = ContinuousClock.now - settings.loginFailureWindow
-        failureTimes.removeAll { $0 < cutoff }
-        if failureTimes.count < settings.loginFailureLimit { refusingLogins = false }
-        return failureTimes.count >= settings.loginFailureLimit
-    }
-
+    /// Notes a failed login, at most once in 10 seconds. Failures never lock anyone out:
+    /// guessing a token is hopeless, and strangers could use a lockout to keep the user out.
     func loginFailed(_ session: RelaySession, reason: String) {
-        // A tunnel makes every remote client look local, so failures are counted per relay.
-        failureTimes.append(.now)
-        if loginsSuspended(), !refusingLogins {
-            refusingLogins = true
-            host?.relayNote("relay \(name): \(failureTimes.count) failed logins within \(settings.loginFailureWindow.components.seconds) seconds; refusing logins for a while", error: true)
-        }
         let now = Date()
         if let last = lastFailureNote, now.timeIntervalSince(last) < 10 {
             suppressedFailures += 1
