@@ -164,17 +164,41 @@ EOF
     chmod 600 "$V/config/swirc/config.toml"
 }
 
-servers_down() {
+# stop <pid file> <text in its command line>: a leftover pid file may name someone else's process by now.
+stop() {
+    [ -e "$1" ] || return 0
+    local pid
+    pid=$(cat "$1")
+    if { tr '\0' ' ' <"/proc/$pid/cmdline"; } 2>/dev/null | grep -qF -- "$2"; then
+        root kill "$pid"
+        wait_until 10 exit gone "$pid" || die "$2 (pid $pid) did not stop"
+    fi
+    root rm -f "$1"
+}
+# A zombie has an empty command line. It has exited, whether or not anyone collects it.
+gone() { [ -z "$({ tr '\0' ' ' <"/proc/$1/cmdline"; } 2>/dev/null)" ]; }
+
+# Closing the terminal makes swirc say goodbye to its servers, so give it time to leave.
+stop_swirc() {
+    local shell pid
+    shell=$(tm display-message -p -t swirc '#{pane_pid}' 2>/dev/null) || return 0
+    pid=$(pgrep -P "$shell" -x swirc || true)
     tm kill-server 2>/dev/null || true
-    for pid in "$V/people.pid" "$V"/irc/run/*.pid; do
-        [ -e "$pid" ] && root kill "$(root cat "$pid")" 2>/dev/null || true
-    done
-    rm -f "$V/people.ready" "$V/people.pid" "$V/people.online"
+    [ -z "$pid" ] || wait_until 10 exit gone "$pid" || die "the old swirc (pid $pid) did not stop"
+}
+
+servers_down() {
+    stop_swirc
+    stop "$V/people.pid" "$HERE/people.py"
+    stop "$V/irc/run/testnet.pid" "$V/irc/testnet.conf"
+    stop "$V/irc/run/othernet.pid" "$V/irc/othernet.conf"
+    stop "$V/irc/run/atheme.pid" "$V/irc/atheme.conf"
+    rm -f "$V/people.ready" "$V/people.online"
 }
 
 start() {
     [ -x "$SWIRC" ] || die "build first"
-    tm kill-server 2>/dev/null || true
+    stop_swirc
     tm -f /dev/null new-session -d -s swirc -x "${SIZE%x*}" -y "${SIZE#*x}" \
         env HOME="$V/home-user" XDG_CONFIG_HOME="$V/config" XDG_STATE_HOME="$V/state" PS1='shell$ ' PATH="$V/build/debug:$PATH" \
         bash --norc -i
@@ -223,7 +247,7 @@ case ${1:-} in
     keys) shift; tm send-keys -t swirc "$@" ;;
     paste) tm set-buffer -- "$2"; tm paste-buffer -p -t swirc ;;
     say) say "$2" "$3" ;;
-    cut) root kill "$(cat "$V/irc/run/$2.pid")" ;;
+    cut) stop "$V/irc/run/${2:?cut <server>}.pid" "$V/irc/$2.conf" ;;
     restore) restore "$2" ;;
     relay) shift; node "$HERE/relay.js" "${@:-verify-relay-token-0001}" ;;
     screen) screen ;;

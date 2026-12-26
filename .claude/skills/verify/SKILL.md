@@ -146,8 +146,7 @@ takes another 2 minutes; the tests themselves take under half a minute.
   on screen before it is sent. So use `wait`, not `sleep`, and check `people.log` for what really went out.
 - `wait` also matches text that was already on the screen. Wait for something new.
 - A `/join` moves you to the new window when the server answers, not when you type it. Wait for "You have joined".
-- All windows share one input line. Text left in it, such as a filter typed in the channel list, comes along when
-  you change windows, and the next `type` is added to it. Clear it with `keys C-u`.
+- `type` adds to whatever is already in the input line. Clear leftovers with `keys C-u` first.
 - `Enter` in the channel list does nothing until the list has loaded.
 - Use `othernet` to test reconnecting. After `restore testnet` the login service links a second later than the server,
   and swirc stays offline if it reconnects in between (it gives up when it can't log in): type `/connect testnet`.
