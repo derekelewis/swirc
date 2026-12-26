@@ -493,6 +493,10 @@ can no longer be read, it stops until they can.
 
 The architecture document is at https://claude.ai/artifact/AS4quBUknujwEiSFzJohEp.
 
+[docs/PRODUCT.md](docs/PRODUCT.md) says what swirc is for, [docs/DESIGN.md](docs/DESIGN.md) how it should
+behave and be built, and [docs/SECURITY.md](docs/SECURITY.md) what it defends against, and how to
+report a vulnerability.
+
 ## License
 
 Copyright (C) 2026 Derek Lewis
