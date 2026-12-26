@@ -292,11 +292,6 @@ public struct RelaySettings: Sendable, Equatable {
     public var outboundGrace: Duration = .seconds(5)
     /// How long a closing client gets to answer the close frame.
     public var closeTimeout: Duration = .seconds(2)
-    /// Failed logins in `loginFailureWindow` after which the relay refuses every login until
-    /// the oldest of them is that old. A tunnel makes every remote client look the same, so
-    /// the count is for the whole relay.
-    public var loginFailureLimit = 10
-    public var loginFailureWindow: Duration = .seconds(60)
 
     /// Connections the relay keeps open at once, counting ones that have not upgraded or
     /// logged in yet: room for `maxClients` front-ends, as many logging in (at least 4), and

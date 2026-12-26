@@ -49,7 +49,13 @@ extension Client {
         if let delay = reconnectIn {
             server.status = .waitingToReconnect(environment.now().addingTimeInterval(Double(delay.components.seconds)))
             let seconds = max(1, Int(delay.components.seconds))
-            error(serverBuffer, "Disconnected: \(reason). Reconnecting in \(seconds)s (/disconnect to stop).")
+            var text = "Disconnected: \(reason). Reconnecting in \(seconds)s (/disconnect to stop)."
+            // Retries use the password they have: reading it again may run a command that asks
+            // the user something, which must not happen every few minutes by itself.
+            if server.loginFailed, server.config.sasl?.password != nil {
+                text += " If the password changed, /connect \(server.name) or /reload reads it again."
+            }
+            error(serverBuffer, text)
         } else {
             server.status = .disconnected
             if server.userRequestedDisconnect && !wasConnected && reason == "Reconnect cancelled" {
@@ -71,10 +77,12 @@ extension Client {
             server.account = account
             info(serverBuffer, "SASL authentication succeeded\(account.map { " as \u{02}\($0)\u{02}" } ?? "")")
         case .saslFailed(let reason):
+            server.loginFailed = true
             error(serverBuffer, "SASL authentication failed: \(reason)")
         case .registered(let nick):
             server.nick = nick
             server.status = .connected
+            server.loginFailed = false
             server.registeredAt = environment.now()
             // A new connection starts without modes and not away.
             server.userModes = ""
@@ -89,7 +97,7 @@ extension Client {
             startNotify(server)
         case .pong:
             break
-        case .fatal(let reason):
+        case .loginRequired(let reason):
             error(serverBuffer, reason)
         case .message(let message):
             handle(message, server: server)
@@ -283,6 +291,7 @@ extension Client {
             kind = .action
             body = ctcp.argument ?? ""
         }
+        if own { body = Self.hidingPassword(in: body, to: target) }
 
         let destination: BufferID
         let bufferName: String

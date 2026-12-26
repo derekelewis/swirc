@@ -74,7 +74,7 @@ import Testing
         #expect(sends(session.receive(line(":srv CAP * NAK :server-time"))) == ["CAP END"])
     }
 
-    @Test func requiredSASLFailureIsFatal() {
+    @Test func requiredSASLFailureEndsTheConnection() {
         var session = IRCSession(configuration: SessionConfiguration(
             nick: "n", user: "u", realname: "r",
             sasl: SASLConfiguration(mechanism: .plain(username: "u", password: "bad"), required: true)
@@ -84,7 +84,7 @@ import Testing
         _ = session.receive(line(":srv CAP * ACK :sasl"))
         _ = session.receive(line("AUTHENTICATE +"))
         let fail = session.receive(line(":srv 904 n :SASL authentication failed"))
-        #expect(events(fail).contains(.fatal(reason: "SASL authentication failed: SASL authentication failed")))
+        #expect(events(fail).contains(.loginRequired(reason: "SASL authentication failed: SASL authentication failed")))
         #expect(!sends(fail).contains("CAP END"))
     }
 
@@ -100,13 +100,13 @@ import Testing
         #expect(sends(session.receive(line(":srv 904 n :failed"))) == ["CAP END"])
     }
 
-    @Test func requiredSASLWithoutServerSupportIsFatal() {
+    @Test func requiredSASLWithoutServerSupportEndsTheConnection() {
         var session = IRCSession(configuration: SessionConfiguration(
             nick: "n", user: "u", realname: "r", sasl: SASLConfiguration(mechanism: .external)
         ))
         _ = session.start()
         let out = session.receive(line(":srv CAP * LS :server-time"))
-        #expect(events(out) == [.fatal(reason: "The server does not support SASL")])
+        #expect(events(out) == [.loginRequired(reason: "The server does not support SASL")])
     }
 
     @Test func saslExternal() {

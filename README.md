@@ -167,7 +167,8 @@ users can read it.
 
 Other server keys: `tls_verify` (default true), `tls_client_key` (when the key is not in the
 certificate file), `autoconnect`, `log`, `quit_message`, `reconnect`, `user`, `realname`,
-`alt_nicks`, `sasl_required` (default true: give up rather than connect without logging in).
+`alt_nicks`, `sasl_required` (default true: when the login fails, disconnect
+and try again later rather than go on without it).
 
 ### Reloading the config
 
@@ -180,7 +181,7 @@ and keeps the settings it has.
   `channels` are joined straight away.
 - Other changes to a server, and to `[identity]`, are used the next time it connects, so nothing
   is dropped: `/reconnect <server>` to use them now. Secrets given as `*_password_command` are
-  read again for a server whose connection settings changed.
+  read again for a server whose connection settings changed or whose SASL login failed.
 - A server taken out of the file stays until you `/disconnect` it. New `[[windows]]` are created;
   windows you already have are left alone.
 - `/alias`, `/notify` and `/ignore` changes in `state.json` still apply on top.
@@ -449,8 +450,8 @@ scope = "read"
   positions and notifications but no lines, for a push-notification service.
 - **Browsers.** A connection that sends an `Origin` header must come from a page listed in
   `allowed_origins` (empty by default). Programs that are not browsers send none.
-- **Logins.** After 10 failed logins within a minute, a relay refuses every login until the
-  minute has passed. Logins and failures show in the status window. A relay keeps at most twice
+- **Logins.** Logins and failures show in the status window. If `/reload` can't read a token, a
+  running relay says so and keeps using the old one. A relay keeps at most twice
   `max_clients` plus 4 connections open (at least 12), counting ones that have not logged in
   yet, and closes any more at once.
 
@@ -474,8 +475,9 @@ focus events, so the terminal counts as focused all the time.
 `/reload` applies relay changes: relays start and stop, a relay whose listeners
 changed restarts, and front-ends whose token was removed or changed are disconnected. Every
 `/reload` also runs token commands and reads token files again, so a rotated secret takes
-effect at once, and tries again to start relays that failed to. If a running relay's tokens
-can no longer be read, it stops until they can.
+effect at once, and tries again to start relays that failed to. If a token of a
+running relay can't be read, the relay says so and keeps using that token's old value. Other
+token changes, such as one you removed, still apply.
 
 ## Layout of the code
 
