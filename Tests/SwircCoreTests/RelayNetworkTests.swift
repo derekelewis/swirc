@@ -381,7 +381,7 @@ import Testing
     }
 
     /// Every /reload reads token commands and token files again and retries relays that
-    /// could not start; a running relay whose tokens can't be read keeps the ones it has.
+    /// could not start; a running relay whose tokens can't be read keeps their old values.
     @Test func reloadReadsTokensAgain() async throws {
         let server = try await TestIRCServer.start()
         defer { await server.stop() }
@@ -409,22 +409,35 @@ import Testing
         await rotated.close()
         #expect(reload().isEmpty)
 
-        // The command fails: the relay says so and carries on with the tokens it has.
+        // The command fails: the relay says so and carries on with that token's old value.
         let (ipad, _) = try await RelayTestClient.attach(path: path, token: "ipad-token-0123456789abcd")
         try FileManager.default.removeItem(atPath: secretFile)
         #expect(reload().isEmpty)
-        #expect(client.lines(.status).contains { $0.text.contains("token web") && $0.text.contains("the relay keeps the tokens it has until this is fixed") })
+        #expect(client.lines(.status).contains { $0.text.contains("token web") && $0.text.contains("the old token is used until this is fixed") })
         #expect(client.relayServers.first?.authenticatedCount == 1)
         let (kept, _) = try await RelayTestClient.attach(path: path, token: second)
         await kept.close()
+
+        // Other token changes in the same reload still apply: a token taken out is gone, a
+        // lowered scope counts for the unreadable one too, and a new unreadable one can't be used.
+        var narrowed = one
+        narrowed.tokens = [RelayTokenConfig(name: "web", secret: .command("cat \(secretFile)"), scope: .read),
+                           RelayTokenConfig(name: "new", secret: .command("cat \(secretFile)"))]
+        var changed = client.config
+        changed.relays = [narrowed]
+        #expect(client.apply(changed) == ["Relay one updated"])
+        #expect(await ipad.closeCode() == 4001)
+        await ipad.close()
+        #expect(client.relayServers.first?.settings.tokens == [RelaySettings.Token(name: "web", value: second, scope: .read)])
+        #expect(client.lines(.status).contains { $0.text.contains("token new") && $0.text.contains("the token can't be used until this is fixed") })
+        changed.relays = [one]
+        #expect(client.apply(changed) == ["Relay one updated"])
 
         // Fixed, with the config untouched: the next /reload takes the new secret.
         try first.write(toFile: secretFile, atomically: true, encoding: .utf8)
         #expect(reload() == ["Relay one updated"])
         let (fixed, _) = try await RelayTestClient.attach(path: path, token: first)
         await fixed.close()
-        #expect(client.relayServers.first?.clients.contains { $0.token == "ipad" } == true)
-        await ipad.close()
 
         // A relay that failed to start (here its socket directory is a file) is tried again.
         let blocked = directory + "/blocked"

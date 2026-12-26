@@ -37,6 +37,8 @@ final class ServerState {
     private var pendingKeys: [String: String] = [:]
     /// Channels /cycle is leaving to join again (folded names): their PART keeps the window.
     var cycling: Set<String> = []
+    /// The last SASL login failed, and none has gone through since.
+    var loginFailed = false
     /// The away message to set again after a reconnect; nil when not away.
     var awayMessage: String?
     let channelList = ChannelListState()

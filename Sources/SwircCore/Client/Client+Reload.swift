@@ -139,7 +139,9 @@ extension Client {
         let newIdentity = config.resolvedIdentity(for: updated)
         let identityChanged = oldIdentity.nick != newIdentity.nick || oldIdentity.alternateNicks != newIdentity.alternateNicks
             || oldIdentity.user != newIdentity.user || oldIdentity.realname != newIdentity.realname
-        guard updated != previous || identityChanged else { return [] }
+        // After a failed login the file may be right and the password behind it fixed since.
+        let retryLogin = server.loginFailed && server.connection != nil
+        guard updated != previous || identityChanged || retryLogin else { return [] }
         server.config = updated
         var changes: [String] = []
 
@@ -170,7 +172,7 @@ extension Client {
             }
         }
 
-        if identityChanged || Self.connectionSettingsDiffer(previous, updated), let connection = server.connection {
+        if identityChanged || retryLogin || Self.connectionSettingsDiffer(previous, updated), let connection = server.connection {
             do {
                 connection.update(settings: try connectionSettings(for: server))
                 switch server.status {

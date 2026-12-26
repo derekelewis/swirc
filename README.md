@@ -181,7 +181,7 @@ and keeps the settings it has.
   `channels` are joined straight away.
 - Other changes to a server, and to `[identity]`, are used the next time it connects, so nothing
   is dropped: `/reconnect <server>` to use them now. Secrets given as `*_password_command` are
-  read again for a server whose connection settings changed.
+  read again for a server whose connection settings changed or whose SASL login failed.
 - A server taken out of the file stays until you `/disconnect` it. New `[[windows]]` are created;
   windows you already have are left alone.
 - `/alias`, `/notify` and `/ignore` changes in `state.json` still apply on top.
@@ -451,7 +451,7 @@ scope = "read"
 - **Browsers.** A connection that sends an `Origin` header must come from a page listed in
   `allowed_origins` (empty by default). Programs that are not browsers send none.
 - **Logins.** Logins and failures show in the status window. If `/reload` can't read a token, a
-  running relay says so and keeps the tokens it has. A relay keeps at most twice
+  running relay says so and keeps using the old one. A relay keeps at most twice
   `max_clients` plus 4 connections open (at least 12), counting ones that have not logged in
   yet, and closes any more at once.
 
@@ -475,8 +475,9 @@ focus events, so the terminal counts as focused all the time.
 `/reload` applies relay changes: relays start and stop, a relay whose listeners
 changed restarts, and front-ends whose token was removed or changed are disconnected. Every
 `/reload` also runs token commands and reads token files again, so a rotated secret takes
-effect at once, and tries again to start relays that failed to. If a running relay's tokens
-can no longer be read, it stops until they can.
+effect at once, and tries again to start relays that failed to. If a token of a
+running relay can't be read, the relay says so and keeps using that token's old value. Other
+token changes, such as one you removed, still apply.
 
 ## Layout of the code
 

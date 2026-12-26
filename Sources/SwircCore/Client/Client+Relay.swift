@@ -172,7 +172,7 @@ extension Client: RelayHost {
     /// disconnects front-ends whose token was removed or changed. Every relay's tokens are
     /// read again, so a secret rotated in a token command or token file takes effect, and a
     /// relay that failed to start is tried again. A running relay with a token that can't be
-    /// read keeps all the tokens it has. Returns what changed.
+    /// read keeps that token's old value. Returns what changed.
     func reloadRelays() -> [String] {
         var changes: [String] = []
         var stopping: [(relay: RelayServer, reason: String)] = []
@@ -252,17 +252,56 @@ extension Client: RelayHost {
     }
 
     /// The settings for one relay with its tokens resolved, or nil after reporting why it
-    /// cannot start. A running relay passes its `tokensInUse`, and keeps them when the
-    /// configured ones can't be read.
+    /// cannot start. A running relay passes its `tokensInUse`: a token that can't be read
+    /// then keeps its old value, and every other change to the tokens still applies.
     func relaySettings(for relayConfig: RelayConfig, tokensInUse: [RelaySettings.Token]? = nil) -> RelaySettings? {
-        let tokens: [RelaySettings.Token]
-        do {
-            tokens = try relayTokens(for: relayConfig, running: tokensInUse != nil)
-        } catch {
-            let outcome = tokensInUse == nil ? "the relay is not started" : "the relay keeps the tokens it has until this is fixed"
-            self.error(.status, "relay \(relayConfig.name): \(error); \(outcome)")
-            guard let tokensInUse else { return nil }
-            tokens = tokensInUse
+        var tokens: [RelaySettings.Token] = []
+        /// Adds a token, or its old value when it can't be read; false when the relay can't start.
+        func add(_ name: String, scope: RelayScope, read: () throws -> String) -> Bool {
+            do {
+                tokens.append(RelaySettings.Token(name: name, value: try read(), scope: scope))
+                return true
+            } catch {
+                let old = tokensInUse?.first { $0.name == name }
+                let outcome = tokensInUse == nil ? "the relay is not started"
+                    : old == nil ? "the token can't be used until this is fixed" : "the old token is used until this is fixed"
+                self.error(.status, "relay \(relayConfig.name): \(error); \(outcome)")
+                if let old { tokens.append(RelaySettings.Token(name: name, value: old.value, scope: scope)) }
+                return tokensInUse != nil
+            }
+        }
+        for token in relayConfig.tokens {
+            let added = add(token.name, scope: token.scope) {
+                let value: String
+                do {
+                    value = try token.secret.resolve()
+                } catch {
+                    throw RelayError("token \(token.name): \(error)")
+                }
+                // token = "..." is checked with the config; tokens from the environment or a
+                // command are checked here.
+                guard value.utf8.count >= RelaySettings.minimumTokenLength else {
+                    throw RelayError("token \(token.name) is shorter than \(RelaySettings.minimumTokenLength) characters")
+                }
+                return value
+            }
+            guard added else { return nil }
+        }
+        if relayConfig.tokens.isEmpty {
+            let added = add("default", scope: .full) {
+                guard let statePath = environment.statePath else {
+                    throw RelayError("there is no [[relay.tokens]], so add one")
+                }
+                let path = (statePath as NSString).deletingLastPathComponent + "/relay-\(relayConfig.name).token"
+                let (value, created) = try RelaySettings.generatedToken(at: path)
+                if created {
+                    info(.status, "relay \(relayConfig.name): no token configured, so swirc made one in \(path)")
+                } else if tokensInUse == nil {
+                    info(.status, "relay \(relayConfig.name): using the token in \(path)")
+                }
+                return value
+            }
+            guard added else { return nil }
         }
         var tls: RelaySettings.TLSFiles?
         if let certificate = relayConfig.tlsCertificate, let key = relayConfig.tlsKey {
@@ -271,41 +310,6 @@ extension Client: RelayHost {
         return RelaySettings(name: relayConfig.name, socketPath: relayConfig.socket.map(Config.expandPath),
                              listen: relayConfig.listen, tls: tls, allowedOrigins: relayConfig.allowedOrigins,
                              tokens: tokens, maxClients: relayConfig.maxClients, syncLines: relayConfig.syncLines)
-    }
-
-    /// Reads every token of a relay, or the generated one when none is configured.
-    private func relayTokens(for relayConfig: RelayConfig, running: Bool) throws(RelayError) -> [RelaySettings.Token] {
-        var tokens: [RelaySettings.Token] = []
-        for token in relayConfig.tokens {
-            let value: String
-            do {
-                value = try token.secret.resolve()
-            } catch {
-                throw RelayError("token \(token.name): \(error)")
-            }
-            // token = "..." is checked with the config; tokens from the environment or a
-            // command are checked here.
-            guard value.utf8.count >= RelaySettings.minimumTokenLength else {
-                throw RelayError("token \(token.name) is shorter than \(RelaySettings.minimumTokenLength) characters")
-            }
-            tokens.append(RelaySettings.Token(name: token.name, value: value, scope: token.scope))
-        }
-        guard tokens.isEmpty else { return tokens }
-        guard let statePath = environment.statePath else {
-            throw RelayError("there is no [[relay.tokens]], so add one")
-        }
-        let path = (statePath as NSString).deletingLastPathComponent + "/relay-\(relayConfig.name).token"
-        do {
-            let (value, created) = try RelaySettings.generatedToken(at: path)
-            if created {
-                info(.status, "relay \(relayConfig.name): no token configured, so swirc made one in \(path)")
-            } else if !running {
-                info(.status, "relay \(relayConfig.name): using the token in \(path)")
-            }
-            return [RelaySettings.Token(name: "default", value: value, scope: .full)]
-        } catch {
-            throw RelayError("\(error)")
-        }
     }
 
     // MARK: /relay
