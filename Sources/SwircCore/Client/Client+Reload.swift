@@ -23,12 +23,17 @@ extension Client {
             return
         }
         for warning in loaded.warnings { self.error(out, warning) }
-        let changes = apply(loaded)
+        let dropped = unsavedSettings.map(\.name)
+        var changes = apply(loaded)
+        savedConfig = loaded
+        if !dropped.isEmpty { changes.append("Went back to the file for unsaved /set changes: \(dropped.joined(separator: ", "))") }
         info(out, changes.isEmpty ? "Reloaded \(path): nothing changed." : "Reloaded \(path):")
         for change in changes { info(out, "  " + change) }
     }
 
     /// Switches to `new` and applies it to what is running. Returns what changed, for the user.
+    /// /set uses it too, with `reloading` false: secrets and relays that did not change are then
+    /// left alone, and so are `[[windows]]` the user closed.
     ///
     /// - Aliases, `[ui]`, `[notify]`, `[logging]`, `[ctcp]` and `quit_message` apply at once.
     /// - New servers are added (and connect if `autoconnect` is set). A changed server keeps
@@ -37,7 +42,7 @@ extension Client {
     /// - Servers taken out of the file stay until `/disconnect`; new `[[windows]]` are created
     ///   and windows that already exist are left as they are.
     @discardableResult
-    func apply(_ new: Config) -> [String] {
+    func apply(_ new: Config, reloading: Bool = true) -> [String] {
         let old = config
         let oldNotify = notifyNicks
         config = new
@@ -68,7 +73,7 @@ extension Client {
 
         // Every time, even with the tables unchanged: token commands and files are read again,
         // and relays that failed to start are tried again.
-        changes += reloadRelays()
+        if reloading { changes += reloadRelays() }
 
         let newNotify = notifyNicks
         let before = Set(oldNotify.map { $0.lowercased() })
@@ -92,7 +97,7 @@ extension Client {
         for serverConfig in new.servers {
             let key = serverConfig.name.lowercased()
             if let name = serverOrder.first(where: { $0.lowercased() == key }), let server = servers[name] {
-                changes += update(server, to: serverConfig, previousConfig: old)
+                changes += update(server, to: serverConfig, previousConfig: old, reloading: reloading)
             } else {
                 let server = addServer(serverConfig)
                 if serverConfig.autoconnect {
@@ -114,7 +119,7 @@ extension Client {
         }
 
         for windowConfig in new.windows
-        where !windows.contains(where: { $0.name?.lowercased() == windowConfig.name.lowercased() }) {
+        where reloading && !windows.contains(where: { $0.name?.lowercased() == windowConfig.name.lowercased() }) {
             let window = Window(id: nextWindowID, name: windowConfig.name, buffers: [],
                                 patterns: windowConfig.buffers.compactMap(BufferPattern.init(parsing:)), isStatus: false,
                                 capacity: new.ui.scrollbackLines)
@@ -131,7 +136,7 @@ extension Client {
 
     /// Moves a server to its new config. Its connection is kept: settings that need a new
     /// connection are handed to it for the next (re)connect.
-    private func update(_ server: ServerState, to newConfig: ServerConfig, previousConfig: Config) -> [String] {
+    private func update(_ server: ServerState, to newConfig: ServerConfig, previousConfig: Config, reloading: Bool) -> [String] {
         var updated = newConfig
         updated.name = server.name
         let previous = server.config
@@ -140,7 +145,7 @@ extension Client {
         let identityChanged = oldIdentity.nick != newIdentity.nick || oldIdentity.alternateNicks != newIdentity.alternateNicks
             || oldIdentity.user != newIdentity.user || oldIdentity.realname != newIdentity.realname
         // After a failed login the file may be right and the password behind it fixed since.
-        let retryLogin = server.loginFailed && server.connection != nil
+        let retryLogin = reloading && server.loginFailed && server.connection != nil
         guard updated != previous || identityChanged || retryLogin else { return [] }
         server.config = updated
         var changes: [String] = []
@@ -186,7 +191,7 @@ extension Client {
             } catch {
                 changes.append("\(server.name): the new settings can't be used yet: \(error)")
             }
-        } else if changes.isEmpty {
+        } else if changes.isEmpty, reloading {
             changes.append("\(server.name): settings updated")
         }
         return changes

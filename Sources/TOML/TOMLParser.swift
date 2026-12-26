@@ -13,7 +13,7 @@ public enum TOML {
 // MARK: - Builder nodes
 
 /// Mutable tree used while parsing; converted to `TOMLTable` at the end.
-private final class TableNode {
+final class TableNode {
     enum Entry {
         case value(TOMLValue)
         case table(TableNode)
@@ -48,8 +48,10 @@ private final class TableNode {
 
 // MARK: - Parser
 
-private struct Parser {
+struct Parser {
     let bytes: [UInt8]
+    /// The `[header]` and `key = value` lines, in order, for `TOML.edit`.
+    var statements: [Statement] = []
     var index = 0
     var line = 1
     var lineStart = 0
@@ -137,10 +139,13 @@ private struct Parser {
         let root = TableNode()
         root.explicitlyDefined = true
         var currentTable = root
+        var currentPath: [String] = []
+        var arrayCounts: [[String]: Int] = [:]
 
         while true {
             try skipTrivia()
             guard let c = current else { break }
+            let lineStart = self.lineStart, start = index
             if c == UInt8(ascii: "[") {
                 if peek(1) == UInt8(ascii: "[") {
                     advance(); advance()
@@ -150,6 +155,8 @@ private struct Parser {
                     guard matches("]]") else { throw error("expected ]] to close the array-of-tables header") }
                     advance(); advance()
                     currentTable = try openArrayTable(root: root, key: key)
+                    currentPath = key + [String(arrayCounts[key, default: 0])]
+                    arrayCounts[key, default: 0] += 1
                 } else {
                     advance()
                     skipWhitespace()
@@ -158,11 +165,16 @@ private struct Parser {
                     guard current == UInt8(ascii: "]") else { throw error("expected ] to close the table header") }
                     advance()
                     currentTable = try openTable(root: root, key: key)
+                    currentPath = key
                 }
                 try expectLineEnd()
+                statements.append(Statement(path: currentPath, key: nil, value: index..<index, lineStart: lineStart,
+                                            start: start, end: index))
             } else {
-                try parseKeyValue(into: currentTable)
+                let (key, value) = try parseKeyValue(into: currentTable)
                 try expectLineEnd()
+                statements.append(Statement(path: currentPath + key, key: key, value: value, lineStart: lineStart,
+                                            start: start, end: index))
             }
         }
         return root.toTable()
@@ -271,14 +283,19 @@ private struct Parser {
 
     // MARK: Key/value
 
-    mutating func parseKeyValue(into table: TableNode) throws(TOMLError) {
+    /// Returns the key as written and where its value is.
+    @discardableResult
+    mutating func parseKeyValue(into table: TableNode) throws(TOMLError) -> (key: [String], value: Range<Int>) {
         let key = try parseKey()
         skipWhitespace()
         guard current == UInt8(ascii: "=") else { throw error("expected = after the key '\(key.joined(separator: "."))'") }
         advance()
         skipWhitespace()
+        let start = index
         let value = try parseValue()
+        let end = index
         try assign(value, to: key, in: table)
+        return (key, start..<end)
     }
 
     mutating func assign(_ value: TOMLValue, to key: [String], in table: TableNode) throws(TOMLError) {

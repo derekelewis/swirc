@@ -167,8 +167,37 @@ users can read it.
 
 Other server keys: `tls_verify` (default true), `tls_client_key` (when the key is not in the
 certificate file), `autoconnect`, `log`, `quit_message`, `reconnect`, `user`, `realname`,
-`alt_nicks`, `sasl_required` (default true: when the login fails, disconnect
+`alt_nicks`, `sasl_mechanism` (`plain` when there is a `sasl_password`), `sasl_required` (default true: when the login fails, disconnect
 and try again later rather than go on without it).
+
+### Changing settings while swirc runs
+
+`/set` shows and changes settings, and `/save` writes the changes to the config file.
+
+```
+/set                                      list the general settings
+/set paste                                list settings with "paste" in their name
+/set servers.libera                       list what is set for libera
+/set ui.nicklist off                      change a setting now
+/set servers.libera.nick othernick        used the next time libera connects
+/set servers.libera.channels #swift "#secret hunter2"
+/set -default ui.nicklist                 go back to swirc's default
+/save                                     keep the changes for next time
+```
+
+Names are those of the config file: the table, a dot and the key, with `servers.<name>.` for a
+server. `Tab` completes them. On and off settings take `on` or `off`. A list is words separated by
+spaces, with double quotes around one that has a space in it, and `""` is an empty value. A value
+the config file wouldn't accept is refused with the reason. Changes apply as they do on `/reload`,
+so connection settings wait for the next connect. Passwords show as `***`,
+and `perform` only as a count, since its commands can hold passwords.
+
+`/save` changes only the lines of the settings you changed and leaves your comments and everything
+else alone. A list you changed goes on one line. If it can't make a change safely, it says so and
+leaves the file as it was. Until you `/save`, changes last until swirc quits or you `/reload`.
+
+`/set` doesn't change aliases or the notify list, which have `/alias` and `/notify`, or
+`[[windows]]` and `[[relay]]`, and it doesn't add servers: edit the file and `/reload` for those.
 
 ### Reloading the config
 
@@ -184,7 +213,8 @@ and keeps the settings it has.
   read again for a server whose connection settings changed or whose SASL login failed.
 - A server taken out of the file stays until you `/disconnect` it. New `[[windows]]` are created;
   windows you already have are left alone.
-- `/alias`, `/notify` and `/ignore` changes in `state.json` still apply on top.
+- `/alias`, `/notify` and `/ignore` changes in `state.json` still apply on top. `/set` changes you
+  did not `/save` are dropped.
 
 SIGHUP still means the terminal went away, so swirc quits on it rather than reloading.
 
@@ -290,6 +320,8 @@ your terminal.
 - `/lastlog [options] <text> [count]` shows the lines in the window that contain some text (see
   Searching scrollback).
 - `/alias [name [command]]`, `/unalias <name>` list, define and remove aliases (below).
+- `/set [setting [value]]` shows and changes settings, and `/save` writes the changes to the config
+  file (see Changing settings while swirc runs).
 - `/reload` reads the config file again (see Reloading the config).
 - `/relay` lists the relays and the front-ends attached to them; `/relay kick <id>` disconnects
   one (see Relay).
@@ -341,8 +373,7 @@ built-in command, such as `/alias join /join $0;/echo joined $0`: typing `/join`
 stops with an "Alias loop" message, and a single line can run at most 100 commands.
 
 Aliases can also be written in the config file under `[aliases]` (`/reload` picks up edits).
-Changes made with `/alias` and `/unalias` go to `state.json` and win over the config file, which
-swirc never rewrites. TOML
+Changes made with `/alias` and `/unalias` go to `state.json` and win over the config file. TOML
 treats `\` in double quotes as an escape, so write an alias that needs `\;` in single quotes:
 `say2 = '/say one\;two'`.
 
