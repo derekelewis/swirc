@@ -41,6 +41,7 @@ swift_in_docker() {
         -v "$ca:/ca.crt:ro" -v "$V:$V" -v "$REPO:$REPO:ro" -w "$REPO" "$image" "$@"
 }
 
+# The servers run as nobody, and only $V/irc/run is theirs. The rest of $V/irc belongs to you.
 # ircd <dir> <network name> <plain port> <extra config>
 ircd() {
     cat >"$V/irc/$1.conf" <<EOF
@@ -49,8 +50,8 @@ ircd() {
 <bind address="127.0.0.1" port="$3" type="clients">
 <connect allow="*" maxchans="50" threshold="1000" commandrate="100000" fakelag="no"
     localmax="100" globalmax="100" resolvehostnames="no">
-<path datadir="$V/irc" logdir="$V/irc" runtimedir="$V/irc">
-<pid file="$V/irc/$1.pid">
+<path datadir="$V/irc/run" logdir="$V/irc/run" runtimedir="$V/irc/run">
+<pid file="$V/irc/run/$1.pid">
 <log method="file" type="* -USERINPUT -USEROUTPUT" level="default" target="$1.log">
 <options prefixquit="Quit: " syntaxhints="no" customversion="">
 <security hideserver="" userstats="Pu">
@@ -69,7 +70,7 @@ run_ircd() {
     local port
     port=$(sed -n '3s/.*port="\([0-9]*\)".*/\1/p' "$V/irc/$1.conf")
     nobody /usr/sbin/inspircd --config="$V/irc/$1.conf" >"$V/irc/$1.out" 2>&1 || { cat "$V/irc/$1.out"; die "$1 did not start"; }
-    wait_until 5 port listening "$port" || die "$1 is not listening, see $V/irc/$1.log"
+    wait_until 5 port listening "$port" || die "$1 is not listening, see $V/irc/run/$1.log"
 }
 
 servers_up() {
@@ -79,9 +80,9 @@ servers_up() {
     servers_down
     wait_until 10 ports eval '! listening 16667 && ! listening 26667' || die "something else is on port 16667 or 26667"
     root rm -rf "$V/irc" "$V/config" "$V/state" "$V/logs" "$V/home-user"
-    mkdir -p "$V/irc/db" "$V/config/swirc" "$V/home-user"
+    mkdir -p "$V/irc/run" "$V/config/swirc" "$V/home-user"
     openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=localhost \
-        -keyout "$V/irc/key.pem" -out "$V/irc/cert.pem" 2>/dev/null
+        -keyout "$V/irc/run/key.pem" -out "$V/irc/run/cert.pem" 2>/dev/null
     printf 'swirc test server, nothing here is real.\n' >"$V/irc/motd"
     cat >"$V/irc/atheme.conf" <<EOF
 loadmodule "modules/protocol/inspircd"; loadmodule "modules/backend/opensex"; loadmodule "modules/crypto/pbkdf2v2";
@@ -95,16 +96,16 @@ nickserv { nick = "NickServ"; user = "NickServ"; host = "services.test"; real = 
 saslserv { nick = "SaslServ"; user = "SaslServ"; host = "services.test"; real = "SASL"; };
 general { };
 EOF
-    root chown -R 65534:65534 "$V/irc"
-    root chmod 755 "$V/irc"
+    chmod 755 "$V" "$V/irc"
+    root chown -R 65534:65534 "$V/irc/run"
     ircd testnet TestNet 16667 "<module name=\"sasl\"><module name=\"ssl_gnutls\"><module name=\"spanningtree\">
-<sslprofile name=\"tls\" provider=\"gnutls\" certfile=\"$V/irc/cert.pem\" keyfile=\"$V/irc/key.pem\">
+<sslprofile name=\"tls\" provider=\"gnutls\" certfile=\"$V/irc/run/cert.pem\" keyfile=\"$V/irc/run/key.pem\">
 <bind address=\"127.0.0.1\" port=\"16697\" type=\"clients\" sslprofile=\"tls\">
 <bind address=\"127.0.0.1\" port=\"17000\" type=\"servers\">
 <link name=\"services.test\" ipaddr=\"127.0.0.1\" port=\"17001\" allowmask=\"127.0.0.1\" sendpass=\"link\" recvpass=\"link\">
 <uline server=\"services.test\" silent=\"yes\"><sasl target=\"services.test\">"
     ircd othernet OtherNet 26667 ""
-    nobody atheme-services -c "$V/irc/atheme.conf" -D "$V/irc/db" -l "$V/irc/atheme.log" -p "$V/irc/atheme.pid" \
+    nobody atheme-services -c "$V/irc/atheme.conf" -D "$V/irc/run" -l "$V/irc/run/atheme.log" -p "$V/irc/run/atheme.pid" \
         >"$V/irc/atheme.out" 2>&1 || { cat "$V/irc/atheme.out"; die "atheme did not start"; }
     python3 "$HERE/people.py" "$V" >"$V/people.out" 2>&1 &
     wait_until 20 people eval '[ -e "$V/people.ready" ] || ! kill -0 $! ' || true
@@ -165,10 +166,10 @@ EOF
 
 servers_down() {
     tm kill-server 2>/dev/null || true
-    for pid in "$V/people.pid" "$V"/irc/*.pid; do
+    for pid in "$V/people.pid" "$V"/irc/run/*.pid; do
         [ -e "$pid" ] && root kill "$(root cat "$pid")" 2>/dev/null || true
     done
-    root rm -f "$V/people.ready" "$V/people.pid"
+    rm -f "$V/people.ready" "$V/people.pid" "$V/people.online"
 }
 
 start() {
@@ -181,6 +182,24 @@ start() {
     wait_for 'shell\$' 5
     tm send-keys -l "clear; swirc $*; echo \"swirc exited with \$?\""
     tm send-keys Enter
+}
+
+online() { grep -qxF -- "$1" "$V/people.online"; }
+
+# say <person> <raw IRC line, or CONNECT>
+say() {
+    kill -0 "$(cat "$V/people.pid" 2>/dev/null)" 2>/dev/null || die "the test people are not running: verify.sh up"
+    [ "$2" = CONNECT ] || online "$1" || die "$1 is not online: verify.sh say $1 CONNECT"
+    printf '%s %s\n' "$1" "$2" >"$V/people.fifo"
+    [ "$2" != CONNECT ] || wait_until 10 person online "$1" || die "$1 could not connect, see $V/people.log"
+}
+
+restore() {
+    run_ircd "$1"
+    case $1 in
+        testnet) say alice CONNECT; say bob CONNECT ;;
+        othernet) say dave CONNECT ;;
+    esac
 }
 
 screen() { tm capture-pane -p -t swirc; }
@@ -203,10 +222,9 @@ case ${1:-} in
     type) tm send-keys -t swirc -l -- "$2"; tm send-keys -t swirc Enter ;;
     keys) shift; tm send-keys -t swirc "$@" ;;
     paste) tm set-buffer -- "$2"; tm paste-buffer -p -t swirc ;;
-    say) kill -0 "$(cat "$V/people.pid" 2>/dev/null)" 2>/dev/null || die "the test people are not running: verify.sh up"
-        printf '%s %s\n' "$2" "$3" >"$V/people.fifo" ;;
-    cut) root kill "$(root cat "$V/irc/$2.pid")" ;;
-    restore) run_ircd "$2" ;;
+    say) say "$2" "$3" ;;
+    cut) root kill "$(cat "$V/irc/run/$2.pid")" ;;
+    restore) restore "$2" ;;
     relay) shift; node "$HERE/relay.js" "${@:-verify-relay-token-0001}" ;;
     screen) screen ;;
     wait) wait_for "$2" "${3:-10}" ;;

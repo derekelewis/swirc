@@ -89,7 +89,7 @@ type '<text>'            type a line and press Enter
 keys <key>...            press keys, in tmux's names: M-3 (Alt-3), C-x, PPage, Tab, Escape
 paste '<text>'           a bracketed paste; $'one\ntwo' for several lines
 say <person> '<line>'    a person sends a raw IRC line; <person> CONNECT brings someone new online
-cut|restore <server>     stop testnet or othernet, and start it again
+cut|restore <server>     stop testnet or othernet; restore brings its people back too
 relay <token> [json]...  log in to the relay and send requests
 screen                   the screen as text
 wait '<regex>' [secs]    wait for text on the screen; prints the screen and fails if it doesn't come
@@ -149,7 +149,9 @@ takes another 2 minutes; the tests themselves take under half a minute.
 - All windows share one input line. Text left in it, such as a filter typed in the channel list, comes along when
   you change windows, and the next `type` is added to it. Clear it with `keys C-u`.
 - `Enter` in the channel list does nothing until the list has loaded.
+- Use `othernet` to test reconnecting. After `restore testnet` the login service links a second later than the server,
+  and swirc stays offline if it reconnects in between (it gives up when it can't log in): type `/connect testnet`.
 - After `start`, logs from the last run are read back in, dimmed. Use `up` for a clean slate.
-- Can't start? `/tmp/dockerd.log` for Docker, `/tmp/swirc-verify/irc/*.log` for the servers,
+- Can't start? `/tmp/dockerd.log` for Docker, `/tmp/swirc-verify/irc/run/*.log` for the servers,
   `/tmp/swirc-verify/people.log` for the people.
 - On a Mac, `swift build` and `swift test` work directly; the servers here are Ubuntu packages.
