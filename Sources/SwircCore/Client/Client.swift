@@ -613,4 +613,4 @@ public final class Client {
 }
 
 /// The version that `--version`, the status bar and CTCP VERSION report. Bump it for each release.
-public let swircVersion = "0.2.2"
+public let swircVersion = "0.3.0"
