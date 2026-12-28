@@ -57,6 +57,8 @@ final class Scripts {
 
     /// In the order they were loaded, which is the order they hear events in.
     var loaded: [Script] = []
+    /// Names of those whose source is running for the first time.
+    var loading: Set<String> = []
     var handlers: [Handler] = []
     /// By lowercased name.
     var commands: [String: Command] = [:]

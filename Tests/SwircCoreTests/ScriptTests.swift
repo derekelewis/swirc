@@ -111,6 +111,17 @@ private func received(_ server: TestIRCServer, _ line: String, times: Int) async
         #expect(fixture.status.last == "hello is already loaded; /script reload hello loads it again")
     }
 
+    @Test func aScriptCantReloadItselfWhileItLoads() throws {
+        let fixture = try ScriptFixture()
+        defer { fixture.remove() }
+        fixture.client.start(autoconnect: false)
+        try fixture.load("me", "swirc.server('test'):run('/script reload me')\nswirc.print('loaded once')")
+        #expect(fixture.client.lines(.server("test")).last?.text == "me is still loading")
+        #expect(fixture.status.filter { $0 == "loaded once" }.count == 1)
+        fixture.client.submit("/script reload me")
+        #expect(fixture.status.filter { $0 == "loaded once" }.count == 2)
+    }
+
     @Test func commandNamesCantClash() throws {
         let fixture = try ScriptFixture()
         defer { fixture.remove() }
@@ -651,7 +662,7 @@ private func received(_ server: TestIRCServer, _ line: String, times: Int) async
         defer { fixture.remove() }
         fixture.pretendConnected()
         let channel = try #require(fixture.server.channel("#a"))
-        for n in 0..<20_000 { channel.members["user\(n)"] = Member(nick: "user\(n)", prefixes: "", user: "u", host: "host\(n % 5000).example") }
+        for n in 0..<20_000 { channel.members["user\(n)"] = Member(nick: "user\(n)", prefixes: "", user: "u", host: "host\(n).example") }
         let start = ContinuousClock.now
         try fixture.load("many", "local n = 0 for _, u in ipairs(swirc.users()) do if u.host then n = n + 1 end end print(n)")
         print("20,000 users took \(ContinuousClock.now - start)")

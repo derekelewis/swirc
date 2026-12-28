@@ -61,6 +61,8 @@ static void raise_from_script(lua_State *L, int level) {
     lua_error(L);
 }
 
+/* Lua calls this between instructions, but not inside a C function, such as a slow string.find, nor
+ * while a __gc function runs. */
 static void check_time(lua_State *L, lua_Debug *activation) {
     swirc_lua *lua = owner(L);
     (void)activation;
@@ -129,7 +131,7 @@ swirc_lua *swirc_lua_new(swirc_lua_host host, void *context) {
 void swirc_lua_close(swirc_lua *lua) {
     lua->host = NULL;
     lua->unprotected = false;
-    /* Closing runs what the script left in __gc and __close, for a moment at most. */
+    /* Closing runs what the script left in __gc and __close. The limit is for the second. */
     lua->depth = 1;
     lua->limit = 1;
     lua->deadline = processor_time() + lua->limit;

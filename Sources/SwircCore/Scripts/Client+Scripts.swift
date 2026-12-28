@@ -40,6 +40,8 @@ extension Client {
         guard Script.isValidName(name) else {
             throw LuaError("\"\(name)\" is not a script name: use the name of a file in the scripts folder without .lua, made of letters, digits, - and _")
         }
+        // One that reloads itself at the top would never finish.
+        guard !scripts.loading.contains(name) else { throw LuaError("\(name) is still loading") }
         guard let scriptFolder else { throw LuaError("There is no config folder to load scripts from") }
         let path = "\(scriptFolder)/\(name).lua"
         guard let data = FileManager.default.contents(atPath: path) else { throw LuaError("Can't read the script \(path)") }
@@ -57,6 +59,8 @@ extension Client {
         }
         script.state = state
         scripts.loaded.append(script)
+        scripts.loading.insert(name)
+        defer { scripts.loading.remove(name) }
         do {
             try state.run(scriptPrelude, name: "=swirc", [.string(name), .string(scriptFolder ?? "")], seconds: Self.scriptLoadLimit)
             try state.run(source, name: name + ".lua", seconds: Self.scriptLoadLimit)

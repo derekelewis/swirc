@@ -243,4 +243,6 @@ with `os.execute`: send it somewhere, or use `io.popen` to read it.
 - Scripts share a thread with swirc, so typing waits while one runs. A handler that computes for more than 2 seconds is
   stopped and not called again until you reload the script. Loading may take 30 seconds. Time spent waiting, such as for a
   program from `io.popen`, isn't counted, and does freeze swirc.
+- The limit can't stop a single call into Lua's library or a `__gc` function. A pattern with many `*` or `-` in a row can
+  take very long on a long line, so keep patterns for other people's text simple.
 - Everything a script sends goes through the same flood control as what you type.
