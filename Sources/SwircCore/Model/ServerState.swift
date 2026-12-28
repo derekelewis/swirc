@@ -61,6 +61,9 @@ final class ServerState {
     /// True while messages from new nicks are held in the server window.
     var holdingNewQueries = false
     var userRequestedDisconnect = false
+    /// Scripts heard "connect" and not yet "disconnect". `status` can't tell: /reconnect changes it
+    /// before the old connection's end is known.
+    var scriptsToldConnected = false
     /// Where replies go after a relay front-end's command was sent here (WHOIS output, error
     /// numerics), until the TUI sends a command here or the time passes.
     var frontEndReplies: (target: BufferID, until: Date)?
@@ -113,6 +116,8 @@ final class ServerState {
 
     /// We left a channel, or closed its window: don't rejoin it.
     func forgetChannel(_ name: String) {
+        // Closing the window of a channel left earlier comes here again.
+        guard rejoin.contains(where: { fold($0.name) == fold(name) }) else { return }
         formerKeys[fold(name)] = channelKey(name)
         rejoin.removeAll { fold($0.name) == fold(name) }
     }

@@ -47,7 +47,7 @@ extension Client {
         server.cycling.removeAll()
         defer {
             dropQueries(server)
-            if wasConnected { tellScripts(.disconnect, server, time: nil, ["text": .string(reason)]) }
+            tellScriptsDisconnected(server, reason: reason)
         }
 
         let serverBuffer = BufferID.server(server.name)
@@ -101,6 +101,7 @@ extension Client {
             runPerform(server)
             autojoin(server)
             startNotify(server)
+            server.scriptsToldConnected = true
             tellScripts(.connect, server, time: nil)
         case .pong:
             break
@@ -539,9 +540,10 @@ extension Client {
         let id = channelID(server, name)
         let reason = message.param(2).map { " [\($0)\u{0F}]" } ?? ""
         let kicked = scriptUser(server, IRCSource(nick: victim), in: channel)
+        let by = scriptUser(server, source, in: channel)
         defer {
             tellScripts(.kick, server, time: time, [
-                "channel": scriptChannel(server, channel.name), "user": kicked, "by": scriptUser(server, source, in: channel),
+                "channel": scriptChannel(server, channel.name), "user": kicked, "by": by,
                 "text": LuaValue(message.param(2)),
             ])
         }
@@ -877,6 +879,7 @@ extension Client {
         }
         if !channel.receivingNames {
             channel.receivingNames = true
+            channel.membersBeforeNames = channel.members
             channel.members.removeAll()
         }
         for entry in names.split(separator: " ") {
@@ -884,7 +887,9 @@ extension Client {
             let source = IRCSource(parsing: rest)
             guard !source.nick.isEmpty else { continue }
             let key = server.fold(source.nick)
-            var member = channel.members[key] ?? Member(nick: source.nick, prefixes: "")
+            // Names often come without hosts, so keep what is known about people who are still here.
+            var member = channel.members[key] ?? channel.membersBeforeNames[key] ?? Member(nick: source.nick, prefixes: "")
+            member.nick = source.nick
             member.prefixes = server.isupport.sortSymbols(symbols)
             if source.user != nil { member.user = source.user }
             if source.host != nil { member.host = source.host }
@@ -896,6 +901,7 @@ extension Client {
     func finishNames(channelName: String, server: ServerState, time: Date?) {
         guard let channel = server.channel(channelName) else { return }
         channel.receivingNames = false
+        channel.membersBeforeNames.removeAll()
         channel.invalidateSort()
         requestMissingHosts(server)
         let key = server.fold(channelName)

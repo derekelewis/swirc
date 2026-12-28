@@ -358,6 +358,8 @@ final class ChannelState {
     var joined = false
     /// NAMES replies after joining replace the member list; this tracks a refresh in progress.
     var receivingNames = false
+    /// The members before that refresh.
+    var membersBeforeNames: [String: Member] = [:]
     /// Set from our JOIN until the first end of NAMES.
     var syncing = false
     /// MODE was asked for since the last join.

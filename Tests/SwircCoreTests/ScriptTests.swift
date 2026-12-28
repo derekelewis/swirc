@@ -166,6 +166,7 @@ private func received(_ server: TestIRCServer, _ line: String, times: Int) async
             ":alice!al@alice.example KICK #a me :out",
             ":irc.test WALLOPS :attention",
         ] { fixture.receive(line) }
+        fixture.client.handle(.session(.motdFinished), server: "test")
         fixture.client.handle(.disconnected(reason: "timeout", reconnectIn: nil), server: "test")
         #expect(fixture.status.filter { $0.contains("|") || $0.hasPrefix("raw") } == [
             "join|test|#a|carol|carol.example||",
@@ -184,6 +185,70 @@ private func received(_ server: TestIRCServer, _ line: String, times: Int) async
             "raw attention irc.test",
             "disconnect|test|-|-||timeout|",
         ])
+    }
+
+    @Test func everyConnectHasItsDisconnect() async throws {
+        let server = try await TestIRCServer.start()
+        defer { await server.stop() }
+        let fixture = try ScriptFixture(port: server.port, load: ["link": """
+        swirc.on("connect", function(e) print("up", e.server.connected) end)
+        swirc.on("disconnect", function(e) print("down", e.server.connected) end)
+        """]) {
+            $0.scripts.load = ["link"]
+            $0.servers[0].reconnect = true
+        }
+        defer { fixture.remove() }
+        let client = fixture.client
+        defer { await client.shutdown() }
+        func heard() -> [String] { fixture.status.filter { $0.hasPrefix("up") || $0.hasPrefix("down") } }
+        client.start()
+        #expect(await eventually { heard() == ["up\ttrue"] })
+        client.type("/reconnect test")
+        #expect(await eventually { heard() == ["up\ttrue", "down\tfalse", "up\ttrue"] })
+        client.removeServer(fixture.server)
+        #expect(heard() == ["up\ttrue", "down\tfalse", "up\ttrue", "down\tfalse"])
+    }
+
+    @Test func aKickOfUsSaysWhoDidIt() throws {
+        let fixture = try ScriptFixture()
+        defer { fixture.remove() }
+        fixture.pretendConnected()
+        fixture.receive(":irc.test MODE #a +o alice")
+        try fixture.load("kicked", "swirc.on('kick', function(e) print(e.by.nick, e.by.op, e.by.voice) end)")
+        fixture.receive(":alice!al@alice.example KICK #a me :out")
+        #expect(fixture.status.last == "alice\ttrue\ttrue")
+    }
+
+    @Test func hostsOutliveANamesRefresh() throws {
+        let fixture = try ScriptFixture()
+        defer { fixture.remove() }
+        fixture.pretendConnected()
+        fixture.receive(":irc.test 353 me = #a :me @alice dave")
+        fixture.receive(":irc.test 366 me #a :End")
+        let members = try #require(fixture.server.channel("#a")?.members)
+        #expect(members.keys.sorted() == ["alice", "dave", "me"])
+        #expect(members["alice"]?.host == "alice.example")
+        #expect(members["alice"]?.prefixes == "@")
+    }
+
+    @Test func badNumbersAreHarmless() throws {
+        let fixture = try ScriptFixture()
+        defer { fixture.remove() }
+        fixture.pretendConnected()
+        try fixture.load("numbers", """
+        swirc.command("odd", { usage = "<n>" }, function(c)
+          for _, n in ipairs { math.huge, -math.huge, 0/0, 1e300, 1.5 } do
+            c.out = n
+            c:print("still here")
+            c:usage()
+          end
+          local handle = swirc.on("join", function() end)
+          handle.id = 0/0
+          handle:remove()
+        end)
+        """)
+        fixture.client.submit("/odd")
+        #expect(fixture.status.filter { $0 == "still here" }.count == 5)
     }
 
     @Test func mistakesStopOneHandlerAndAreShownOnce() throws {
@@ -279,9 +344,17 @@ private func received(_ server: TestIRCServer, _ line: String, times: Int) async
         defer { fixture.remove() }
         fixture.pretendConnected()
         fixture.receive(":alice!al@alice.example MODE #a +k sesame")
-        try fixture.load("key", "swirc.on('kick', function(e) if e.user.me then print(e.channel.key, e.channel.joined) end end)")
+        try fixture.load("key", """
+        local kicked
+        swirc.on('kick', function(e) if e.user.me then kicked = e.channel print(kicked.key, kicked.joined) end end)
+        swirc.command('key', function() print(kicked.key) end)
+        """)
         fixture.receive(":alice!al@alice.example KICK #a me :out")
         #expect(fixture.status.last == "sesame\tfalse")
+        // Closing the window doesn't lose it.
+        fixture.client.closeBuffer(a)
+        fixture.client.submit("/key")
+        #expect(fixture.status.last == "sesame")
     }
 
     // MARK: Timers
@@ -318,6 +391,16 @@ private func received(_ server: TestIRCServer, _ line: String, times: Int) async
         fixture.client.submit("/bye")
         #expect(fixture.status.last == "last words")
         #expect(fixture.client.scripts.loaded.isEmpty)
+
+        // What it registers after that would stay behind.
+        for call in ["swirc.every(1, print)", "swirc.on('join', print)", "swirc.command('left', print)"] {
+            try fixture.load("selfish", "swirc.command('bye', function(c) c.server:run('/script unload selfish') \(call) end)")
+            fixture.client.submit("/bye")
+            #expect(fixture.client.scripts.handlers.isEmpty)
+            #expect(fixture.client.scripts.commands.isEmpty)
+        }
+        #expect(fixture.client.lines(.server("test")).filter { $0.text.contains("no longer loaded") }.count
+                + fixture.status.filter { $0.contains("no longer loaded") }.count == 3)
     }
 
     // MARK: Filters
@@ -357,7 +440,9 @@ private func received(_ server: TestIRCServer, _ line: String, times: Int) async
         client.type("hello")
         client.type("/me waves")
         client.type("/msg #b there")
-        for line in ["PRIVMSG #a :script text", "PRIVMSG #a hello!", "PRIVMSG #a :\u{01}ACTION waves (action)!\u{01}", "PRIVMSG #b there!"] {
+        client.type("/notice #b secret")
+        client.type("/notice #b note")
+        for line in ["PRIVMSG #a :script text", "PRIVMSG #a hello!", "PRIVMSG #a :\u{01}ACTION waves (action)!\u{01}", "PRIVMSG #b there!", "NOTICE #b note!"] {
             #expect(await received(server, line), "\(line)")
         }
         #expect(await !server.state.receivedLines.contains { $0.contains("secret") })

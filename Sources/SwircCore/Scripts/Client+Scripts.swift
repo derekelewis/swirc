@@ -147,6 +147,13 @@ extension Client {
         }
     }
 
+    /// Tells scripts that a connection they heard of ended.
+    func tellScriptsDisconnected(_ server: ServerState, reason: String) {
+        guard server.scriptsToldConnected else { return }
+        server.scriptsToldConnected = false
+        tellScripts(.disconnect, server, time: nil, ["text": .string(reason)])
+    }
+
     /// Runs `text` through the filters of a kind, each getting what the one before made of it.
     /// Nil when one dropped it.
     func filterThroughScripts(_ filter: ScriptFilter, _ text: String, _ server: ServerState, time: Date?,

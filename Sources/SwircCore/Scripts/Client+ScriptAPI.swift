@@ -30,6 +30,9 @@ struct ScriptArguments {
         return function
     }
 
+    /// A number swirc gave out. Scripts can change it, and 0 is never one.
+    func id(_ index: Int) -> Int { self[index].double.flatMap { Int(exactly: $0) } ?? 0 }
+
     func seconds(_ index: Int) throws -> Double {
         // A year: Duration can't hold every number.
         guard let seconds = self[index].double, (0...31_536_000).contains(seconds) else {
@@ -40,8 +43,15 @@ struct ScriptArguments {
 }
 
 extension Client {
+    private static let registeringOperations: Set = ["on", "filter", "command", "after", "every", "setting", "store.load", "logs"]
+
     /// Answers one `host(operation, ...)` of the prelude.
     func answer(_ script: Script, _ operation: String, _ arguments: ScriptArguments) throws -> LuaValue {
+        // A script that unloads itself runs on to the end of the call, but nothing would take back
+        // what it registers now.
+        if Self.registeringOperations.contains(operation), scripts[script.name] !== script {
+            throw LuaError("this script is no longer loaded")
+        }
         switch operation {
         case "on":
             return register(script, .event(try scriptChoice(arguments)), try arguments.function(1))
@@ -52,7 +62,7 @@ extension Client {
         case "after", "every":
             return try startTimer(script, arguments, repeats: operation == "every")
         case "remove":
-            scripts.remove(Int(arguments[0].double ?? 0), of: script)
+            scripts.remove(arguments.id(0), of: script)
         case "servers":
             return .table(LuaTable(items: serverOrder.map { .string($0) }))
         case "server":
@@ -80,10 +90,10 @@ extension Client {
         case "strip":
             return .string(IRCFormatting.strip(try arguments.text(0, "the text")))
         case "command.print":
-            let bid = Int(arguments[0].double ?? 0)
+            let bid = arguments.id(0)
             printFromScript(try arguments.text(1, "the text"), to: buffers.values.first { $0.bid == bid }?.id ?? .status)
         case "command.usage":
-            let bid = Int(arguments[0].double ?? 0)
+            let bid = arguments.id(0)
             guard let command = scripts.commands[try arguments.text(1, "the command")] else { break }
             error(buffers.values.first { $0.bid == bid }?.id ?? .status, "Usage: \(command.help.usage)")
         case "user.matches":

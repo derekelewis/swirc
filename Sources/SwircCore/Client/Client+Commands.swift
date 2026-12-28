@@ -335,8 +335,8 @@ extension Client {
         case "notice":
             guard let server = needServer(), words.count >= 2 else { error(out, "Usage: /notice <target> <text>"); return }
             let text = String(args.dropFirst(words[0].count).drop { $0 == " " })
-            guard send(server, IRCMessage("NOTICE", words[0], text)) else { return }
-            addLine(out, kind: .info, text: "→ -\(words[0])- \(Self.hidingPassword(in: text, to: words[0]))")
+            guard let text = filterSent(text, to: words[0], server) else { return }
+            sendWithoutWindow(text, to: words[0], server, notice: true, output: out)
         case "ctcp":
             guard let server = needServer(), words.count >= 2 else { error(out, "Usage: /ctcp <target> <command> [args]"); return }
             let argument = words.count > 2 ? words.dropFirst(2).joined(separator: " ") : nil

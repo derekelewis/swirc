@@ -180,6 +180,7 @@ public final class Client {
         }
         server.status = .disconnected
         dropQueries(server)
+        tellScriptsDisconnected(server, reason: "The server was removed")
         servers[server.name] = nil
         serverOrder.removeAll { $0 == server.name }
         for window in windows where window.server == server.name { window.server = nil }
