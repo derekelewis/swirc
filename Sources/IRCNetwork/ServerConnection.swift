@@ -132,7 +132,8 @@ actor ConnectionWorker {
     private var connectedAt: ContinuousClock.Instant
     private var lastReceived: ContinuousClock.Instant
     private var lastPingSent: ContinuousClock.Instant
-    private var outstandingPing: (token: String, sentAt: ContinuousClock.Instant)?
+    /// When the lag PING that is waiting for its PONG was sent.
+    private var outstandingPing: ContinuousClock.Instant?
     /// The name the server gave itself in 001, used as the lag PING token.
     private var serverName: String?
     private var registered = false
@@ -352,10 +353,12 @@ actor ConnectionWorker {
                 enqueue(message, priority: true)
             case .event(let event):
                 switch event {
-                case .pong(let token):
-                    if let ping = outstandingPing, ping.token == token {
+                case .pong:
+                    // Any PONG answers it: some servers reply to a PING that carries their own
+                    // name with our nick instead of the token.
+                    if let sentAt = outstandingPing {
                         outstandingPing = nil
-                        events.yield(.lag(clock.now - ping.sentAt))
+                        events.yield(.lag(clock.now - sentAt))
                     }
                     continue
                 case .registered:
@@ -389,7 +392,7 @@ actor ConnectionWorker {
     /// The token of a lag PING: the server's own name, or the host we dialled before 001.
     ///
     /// irssi and WeeChat do the same, so the PING says nothing about which client sent it.
-    /// Only one lag PING is outstanding at a time, so a fixed token still matches its PONG.
+    /// Only one lag PING is outstanding at a time, so its PONG needs no unique token.
     static func pingToken(serverName: String?, host: String) -> String {
         if let serverName, !serverName.isEmpty, !serverName.contains(" ") { return serverName }
         return host
@@ -402,7 +405,7 @@ actor ConnectionWorker {
             close(reason: "Registration timed out")
             return
         }
-        if let ping = outstandingPing, now - ping.sentAt > settings.pingTimeout {
+        if let sentAt = outstandingPing, now - sentAt > settings.pingTimeout {
             close(reason: "Ping timeout (\(settings.pingTimeout.components.seconds) seconds)")
             return
         }
@@ -412,7 +415,7 @@ actor ConnectionWorker {
         }
         if registered, outstandingPing == nil, now - lastPingSent >= settings.pingInterval {
             let token = Self.pingToken(serverName: serverName, host: settings.host)
-            outstandingPing = (token, now)
+            outstandingPing = now
             lastPingSent = now
             enqueue(IRCMessage("PING", token), priority: true)
         }

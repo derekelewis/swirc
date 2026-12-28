@@ -25,9 +25,11 @@ public final class TestIRCServer: Sendable {
         port: Int = 0,
         capabilities: [String] = ["server-time", "multi-prefix", "away-notify", "cap-notify", "message-tags"],
         saslAccounts: [String: String] = [:],
-        motd: [String] = ["Welcome to the swirc test server."]
+        motd: [String] = ["Welcome to the swirc test server."],
+        answersOwnNameWithNick: Bool = false
     ) async throws -> TestIRCServer {
-        let state = TestServerState(capabilities: capabilities, saslAccounts: saslAccounts, motd: motd)
+        let state = TestServerState(capabilities: capabilities, saslAccounts: saslAccounts, motd: motd,
+                                    answersOwnNameWithNick: answersOwnNameWithNick)
         let server = try await ServerBootstrap(group: MultiThreadedEventLoopGroup.singleton)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
             .bind(host: "127.0.0.1", port: port) { child in
@@ -85,6 +87,8 @@ public actor TestServerState {
     let capabilities: [String]
     let saslAccounts: [String: String]
     let motd: [String]
+    /// As some servers do: a PING with the server's own name gets the client's nick back.
+    let answersOwnNameWithNick: Bool
     var clients: [Int: Client] = [:]
     var channels: [String: (name: String, topic: String, members: [Int])] = [:]
     var nextID = 1
@@ -92,10 +96,11 @@ public actor TestServerState {
     /// Every line received from any client, in order.
     public private(set) var receivedLines: [String] = []
 
-    init(capabilities: [String], saslAccounts: [String: String], motd: [String]) {
+    init(capabilities: [String], saslAccounts: [String: String], motd: [String], answersOwnNameWithNick: Bool) {
         self.capabilities = capabilities
         self.saslAccounts = saslAccounts
         self.motd = motd
+        self.answersOwnNameWithNick = answersOwnNameWithNick
     }
 
     // MARK: Test hooks
@@ -198,7 +203,9 @@ public actor TestServerState {
             client.user = message.param(0)
             await tryRegister(client)
         case "PING":
-            await send(IRCMessage(source: IRCSource(nick: serverName), command: "PONG", params: [serverName, message.params.last ?? ""]), to: id)
+            var token = message.params.last ?? ""
+            if answersOwnNameWithNick, token == serverName { token = client.nick ?? "*" }
+            await send(IRCMessage(source: IRCSource(nick: serverName), command: "PONG", params: [serverName, token]), to: id)
         case "PONG": break
         case "QUIT":
             client.channel.close(promise: nil)

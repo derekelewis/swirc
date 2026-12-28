@@ -130,12 +130,40 @@ func waitUntil(timeout: Duration = .seconds(5), _ condition: () async -> Bool) a
         if case .lag(let duration) = lag {
             #expect(duration >= .zero && duration < .seconds(5))
         }
-        // A second round trip shows the fixed token keeps matching its PONG.
+        // A second PING goes out only once the first was answered.
         _ = try await reader.next { if case .lag = $0 { return true } else { return false } }
 
         let pings = await server.state.receivedLines.filter { $0.hasPrefix("PING") }
         #expect(pings.count >= 2)
         #expect(pings.allSatisfy { $0 == "PING test.server" })
+    }
+
+    /// Some servers answer a PING that carries their own name with our nick. swirc once took
+    /// that PING as unanswered and closed the link after `pingTimeout`.
+    @Test func lagPingIsAnsweredByAPongWithAnotherToken() async throws {
+        let server = try await TestIRCServer.start(answersOwnNameWithNick: true)
+        defer { await server.stop() }
+        var config = settings(port: server.port)
+        config.pingInterval = .milliseconds(200)
+        config.pingTimeout = .seconds(1)
+        let connection = ServerConnection(settings: config)
+        defer { connection.shutdown() }
+        let reader = EventReader.make(connection.events)
+        connection.connect()
+
+        _ = try await reader.next(where: isRegistered)
+        for _ in 0..<2 {
+            let event = try await reader.next {
+                switch $0 {
+                case .lag, .disconnected: true
+                default: false
+                }
+            }
+            guard case .lag = event else {
+                Issue.record("Expected a lag reading, got \(event)")
+                return
+            }
+        }
     }
 
     @Test func pingTokenFallsBackToTheDialledHost() {
