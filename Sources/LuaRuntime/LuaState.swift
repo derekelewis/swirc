@@ -1,13 +1,13 @@
 import CLua
 
 /// One Lua interpreter, with the standard library and a global function `host` that calls into Swift.
-/// Use it from one thread, or one actor, at a time.
+/// It lives on the main actor, like the client whose scripts it runs.
 ///
 /// Every use of the C functions is `unsafe` because they take pointers to C state. They are valid
 /// for as long as `lua` isn't nil, which is until `close()`.
-@safe public final class LuaState {
+@MainActor @safe public final class LuaState {
     /// Answers `host("name", ...)`. A `LuaError` it throws is raised in the script.
-    public typealias Host = (_ name: String, _ arguments: [LuaValue]) throws -> LuaValue
+    public typealias Host = @MainActor (_ name: String, _ arguments: [LuaValue]) throws -> LuaValue
 
     /// Tables nested deeper than this, such as one that contains itself, are not copied.
     static let maxDepth = 32
@@ -24,12 +24,15 @@ import CLua
         // The state never outlives this object: deinit closes it.
         unsafe lua = swirc_lua_new({ context, stack in
             guard let context = unsafe context, let stack = unsafe stack else { return 0 }
-            return unsafe Unmanaged<LuaState>.fromOpaque(context).takeUnretainedValue().answer(on: stack)
+            // Lua only runs from this class, so this is the main actor.
+            return MainActor.assumeIsolated {
+                unsafe Unmanaged<LuaState>.fromOpaque(context).takeUnretainedValue().answer(on: stack)
+            }
         }, context)
         guard unsafe lua != nil else { throw LuaError("not enough memory") }
     }
 
-    deinit {
+    isolated deinit {
         if let lua = unsafe lua { unsafe swirc_lua_close(lua) }
     }
 
@@ -46,17 +49,18 @@ import CLua
 
     // MARK: Running
 
-    /// Compiles and runs source text. `name` is what errors call it.
+    /// Compiles and runs source text, giving it `arguments` as `...`. `name` is what errors call it;
+    /// one that starts with `=` is for code whose lines errors shouldn't point to.
     @discardableResult
-    public func run(_ source: String, name: String, seconds: Double) throws -> LuaValue {
+    public func run(_ source: String, name: String, _ arguments: [LuaValue] = [], seconds: Double) throws -> LuaValue {
         let lua = unsafe try open()
         var source = source
         let loaded = source.withUTF8 { bytes in
-            unsafe bytes.withMemoryRebound(to: CChar.self) { unsafe swirc_lua_load(lua, $0.baseAddress, $0.count, "@" + name) }
+            unsafe bytes.withMemoryRebound(to: CChar.self) { unsafe swirc_lua_load(lua, $0.baseAddress, $0.count, name.hasPrefix("=") ? name : "@" + name) }
         }
         let stack = unsafe swirc_lua_stack(lua)!
         guard loaded else { throw LuaError(unsafe pop(stack).text ?? "can't be read") }
-        return try unsafe finishCall(lua, arguments: 0, seconds: seconds)
+        return try unsafe finishCall(lua, arguments, on: stack, seconds: seconds)
     }
 
     /// Calls a function the script gave.
@@ -64,16 +68,9 @@ import CLua
     public func call(_ function: LuaFunction, _ arguments: [LuaValue] = [], seconds: Double) throws -> LuaValue {
         let lua = unsafe try open()
         let stack = unsafe swirc_lua_stack(lua)!
-        let top = unsafe swirc_lua_count(stack)
-        guard unsafe swirc_lua_reserve(stack, Int32(arguments.count) + 4) else { throw LuaError("stack overflow") }
+        guard unsafe swirc_lua_reserve(stack, 1) else { throw LuaError("stack overflow") }
         unsafe swirc_lua_push_kept(stack, function.reference)
-        do {
-            for argument in arguments { try unsafe push(argument, on: stack) }
-        } catch {
-            unsafe swirc_lua_pop(stack, swirc_lua_count(stack) - top)
-            throw error
-        }
-        return try unsafe finishCall(lua, arguments: Int32(arguments.count), seconds: seconds)
+        return try unsafe finishCall(lua, arguments, on: stack, seconds: seconds)
     }
 
     private func open() throws -> OpaquePointer {
@@ -81,11 +78,19 @@ import CLua
         return unsafe lua
     }
 
-    private func finishCall(_ lua: OpaquePointer, arguments: Int32, seconds: Double) throws -> LuaValue {
+    /// Calls the function on top of the stack.
+    private func finishCall(_ lua: OpaquePointer, _ arguments: [LuaValue], on stack: OpaquePointer, seconds: Double) throws -> LuaValue {
+        let function = unsafe swirc_lua_count(stack)
+        do {
+            guard unsafe swirc_lua_reserve(stack, Int32(arguments.count) + 4) else { throw LuaError("stack overflow") }
+            for argument in arguments { try unsafe push(argument, on: stack) }
+        } catch {
+            unsafe swirc_lua_pop(stack, swirc_lua_count(stack) - function + 1)
+            throw error
+        }
         depth += 1
-        let succeeded = unsafe swirc_lua_call(lua, arguments, seconds)
+        let succeeded = unsafe swirc_lua_call(lua, Int32(arguments.count), seconds)
         depth -= 1
-        let stack = unsafe swirc_lua_stack(lua)!
         defer { if closing { close() } }
         if succeeded { return try unsafe popResult(stack) }
         throw LuaError(unsafe pop(stack).text ?? "unknown error", timedOut: unsafe swirc_lua_timed_out(lua))

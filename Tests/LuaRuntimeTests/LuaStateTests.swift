@@ -2,22 +2,22 @@ import Testing
 @testable import LuaRuntime
 
 /// Records what a script passes to `host("note", ...)`.
-private final class Notes {
+@MainActor private final class Notes {
     var values: [LuaValue] = []
     var texts: [String] { values.compactMap(\.text) }
 }
 
-private func makeState(_ notes: Notes = Notes()) throws -> LuaState {
+@MainActor private func makeState(_ notes: Notes? = nil) throws -> LuaState {
     try LuaState { name, arguments in
         switch name {
-        case "note": notes.values += arguments; return .nil
+        case "note": notes?.values += arguments; return .nil
         case "echo": return arguments.first ?? .nil
         default: throw LuaError("no \(name)")
         }
     }
 }
 
-@Suite struct LuaStateTests {
+@MainActor @Suite struct LuaStateTests {
     @Test func passesValuesBothWays() throws {
         let state = try makeState()
         let value = try state.run("""
@@ -39,6 +39,7 @@ private func makeState(_ notes: Notes = Notes()) throws -> LuaState {
                                                   name: "test.lua", seconds: 1).function)
         try state.call(function, [.string("hi "), .table(LuaTable(fields: ["name": .string("bob")]))], seconds: 1)
         #expect(notes.texts == ["hi bob"])
+        #expect(try state.run("return select(2, ...)", name: "t", [.nil, .integer(7)], seconds: 1).double == 7)
     }
 
     @Test func errorsNameTheLine() throws {
@@ -49,8 +50,10 @@ private func makeState(_ notes: Notes = Notes()) throws -> LuaState {
         #expect(throws: LuaError.self) { try state.run("return )", name: "test.lua", seconds: 1) }
         // What Swift throws can be caught in Lua, and swirc goes on either way.
         let caught = try state.run("local ok, why = pcall(host, 'missing') return tostring(ok) .. ' ' .. why", name: "t", seconds: 1)
-        #expect(caught.text == "false no missing")
-        #expect(throws: LuaError("no missing")) { try state.run("host('missing')", name: "t", seconds: 1) }
+        #expect(caught.text == "false t:1: no missing")
+        // Functions that wrap `host` aren't where the mistake is.
+        try state.run("function wrapped() host('missing') end", name: "=wrapper", seconds: 1)
+        #expect(throws: LuaError("t:2: no missing")) { try state.run("\nwrapped()", name: "t", seconds: 1) }
         // An error value that isn't text, and one that fails to describe itself.
         #expect(throws: LuaError.self) { try state.run("error({})", name: "t", seconds: 1) }
         #expect(throws: LuaError.self) {
@@ -88,7 +91,7 @@ private func makeState(_ notes: Notes = Notes()) throws -> LuaState {
 
     @Test func nestsCallsAndCoroutines() throws {
         // The host calls back into the script while a coroutine of it is running.
-        final class Box { var state: LuaState?; var function: LuaFunction? }
+        @MainActor final class Box { var state: LuaState?; var function: LuaFunction? }
         let box = Box()
         let state = try LuaState { name, arguments in
             if name == "keep" { box.function = arguments.first?.function; return .nil }
@@ -110,7 +113,7 @@ private func makeState(_ notes: Notes = Notes()) throws -> LuaState {
     }
 
     @Test func closesWhileRunning() throws {
-        final class Box { weak var state: LuaState? }
+        @MainActor final class Box { weak var state: LuaState? }
         let box = Box()
         let state = try LuaState { name, _ in
             if name == "close" { box.state?.close() }

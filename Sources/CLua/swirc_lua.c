@@ -46,6 +46,21 @@ static double processor_time(void) {
     return (double)now.tv_sec + (double)now.tv_nsec / 1e9;
 }
 
+/* Raises the message on top of the stack, saying where in the script it was: the first function
+ * from `level` down that isn't C or in a "=" chunk, which are the ones that wrap host. */
+static void raise_from_script(lua_State *L, int level) {
+    lua_Debug function;
+    for (; lua_getstack(L, level, &function); level++) {
+        lua_getinfo(L, "Sl", &function);
+        if (function.source[0] == '=' || function.currentline < 0) continue;
+        lua_pushfstring(L, "%s:%d: ", function.short_src, function.currentline);
+        lua_insert(L, -2);
+        lua_concat(L, 2);
+        break;
+    }
+    lua_error(L);
+}
+
 static void check_time(lua_State *L, lua_Debug *activation) {
     swirc_lua *lua = owner(L);
     (void)activation;
@@ -56,7 +71,8 @@ static void check_time(lua_State *L, lua_Debug *activation) {
     lua->timed_out = true;
     /* Again at every instruction, so that a pcall inside the script can't carry on. */
     lua_sethook(L, check_time, LUA_MASKCOUNT, 1);
-    luaL_error(L, "stopped: it ran for more than %d seconds", (int)lua->limit);
+    lua_pushfstring(L, "stopped: it ran for more than %d seconds", (int)lua->limit);
+    raise_from_script(L, 0);
 }
 
 static int call_host(lua_State *L) {
@@ -72,7 +88,9 @@ static int call_host(lua_State *L) {
     lua->unprotected = false;
     lua->current = outer;
     if (collecting) lua_gc(L, LUA_GCRESTART);
-    return results < 0 ? lua_error(L) : results;
+    if (results >= 0) return results;
+    raise_from_script(L, 1);
+    return 0;
 }
 
 static int open_libraries(lua_State *L) {

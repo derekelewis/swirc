@@ -3,7 +3,7 @@ import TOML
 
 /// A config setting that /set can show and change.
 struct Setting {
-    enum Kind: Equatable {
+    enum Kind: Equatable, Sendable {
         case text, number, onOff, list
         /// A plain password: never shown.
         case password
@@ -17,8 +17,11 @@ struct Setting {
     let path: [String]
     /// The value in use, defaults included; nil when it is not set and has no fixed default.
     let value: TOMLValue?
+    /// What a script says about its setting.
+    let help: String?
 
-    init(_ path: [String], _ kind: Kind, _ value: TOMLValue?, name: String? = nil) {
+    init(_ path: [String], _ kind: Kind, _ value: TOMLValue?, name: String? = nil, help: String? = nil) {
+        self.help = help
         self.name = name ?? path.joined(separator: ".")
         self.kind = kind
         self.path = path
@@ -135,6 +138,8 @@ struct ConfigChanges {
     var removed: [String] = []
     /// Every setting that isn't in the file as it is now, those of added servers included.
     var names: Set<String> = []
+    /// Scripts' settings are only known from the scripts, so the file's config needs telling.
+    var scriptSettings: [ScriptSetting] = []
 
     var isEmpty: Bool { settings.isEmpty && added.isEmpty && removed.isEmpty }
 
@@ -176,7 +181,9 @@ extension Config {
             Setting(["logging", "strip_formatting"], .onOff, .boolean(logging.stripFormatting)),
             Setting(["logging", "backfill_lines"], .number, number(logging.backfillLines)),
             Setting(["ctcp", "version"], .onOff, .boolean(ctcp.version)),
+            Setting(["scripts", "load"], .list, list(scripts.load)),
         ]
+        all += scriptSettings.map { Setting(["scripts", $0.script, $0.name], $0.kind, value(of: $0), help: $0.help) }
         for (index, server) in servers.enumerated() {
             func add(_ key: String, _ kind: Setting.Kind, _ value: TOMLValue?) {
                 all.append(Setting(["servers", String(index), key], kind, value, name: "servers.\(server.name).\(key)"))
@@ -216,6 +223,18 @@ extension Config {
             add("quit_message", .text, text(server.quitMessage))
         }
         return all
+    }
+
+    /// Adds a script's setting, or replaces what an earlier run of the script said about it.
+    mutating func declare(_ setting: ScriptSetting) {
+        scriptSettings.removeAll { $0.script == setting.script && $0.name == setting.name }
+        scriptSettings.append(setting)
+    }
+
+    /// The value in use: the default when none is set, or one of the wrong kind.
+    func value(of setting: ScriptSetting) -> TOMLValue {
+        guard let value = scripts.values[setting.script]?[setting.name], setting.accepts(value) else { return setting.defaultValue }
+        return value
     }
 
     func setting(named name: String) -> Setting? {
@@ -261,6 +280,7 @@ extension Config {
         do {
             var config = try Config.read(changed)
             config.warnings = warnings
+            config.scriptSettings = scriptSettings
             return config
         } catch let error as ConfigError {
             var message = error.message
@@ -275,6 +295,7 @@ extension Config {
     /// by name, since adding and removing them changes their places.
     func changes(since saved: Config) -> ConfigChanges {
         var changes = ConfigChanges()
+        changes.scriptSettings = scriptSettings
         func place(_ name: String, in config: Config) -> Int? {
             config.servers.firstIndex { $0.name.lowercased() == name.lowercased() }
         }
@@ -315,7 +336,8 @@ extension Config {
             text = contents
         }
         let fileName = url.lastPathComponent
-        let onDisk = try parse(text, fileName: fileName)
+        var onDisk = try parse(text, fileName: fileName)
+        onDisk.scriptSettings = changes.scriptSettings
         let edits = try changes.settings.map { change in
             guard let setting = onDisk.setting(named: change.name) else {
                 throw ConfigError("\(change.name): that server is no longer in \(fileName)")

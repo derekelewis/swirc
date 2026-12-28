@@ -100,6 +100,8 @@ public final class Client {
     var pendingJoinHere: [BufferID: (window: Int, focus: Bool)] = [:]
     /// When the latest desktop notifications went out, for `notify.desktop_per_minute`.
     var recentNotifications: [Date] = []
+    /// Loaded scripts, with their handlers and commands.
+    let scripts = Scripts()
     /// Notification events sent to front-ends in the last minute.
     var recentRelayNotifications: [Date] = []
 
@@ -146,6 +148,7 @@ public final class Client {
             if serverConfig.autoconnect && autoconnect { connect(server) }
         }
         startRelays()
+        loadConfiguredScripts()
         requestRender()
     }
 
@@ -175,6 +178,8 @@ public final class Client {
                 connection.shutdown()
             }
         }
+        server.status = .disconnected
+        dropQueries(server)
         servers[server.name] = nil
         serverOrder.removeAll { $0 == server.name }
         for window in windows where window.server == server.name { window.server = nil }
@@ -210,6 +215,7 @@ public final class Client {
             server.isonTask?.cancel()
             server.connection?.shutdown()
         }
+        unloadAllScripts()
         logger?.closeAll()
     }
 
@@ -615,9 +621,10 @@ public final class Client {
         server.connection?.disconnect(quitMessage: message ?? server.config.quitMessage ?? config.quitMessage)
     }
 
-    /// Sends a message on `server` if it is connected; otherwise says so and returns false.
+    /// Sends a message on `server` if it is connected; otherwise says so and returns false. A WHO
+    /// or WHOIS is noted as the user's own unless `noting` is false.
     @discardableResult
-    func send(_ server: ServerState, _ message: IRCMessage) -> Bool {
+    func send(_ server: ServerState, _ message: IRCMessage, noting: Bool = true) -> Bool {
         guard let connection = server.connection, server.status == .connected || server.status == .registering else {
             error(replyBuffer(for: server), "Not connected to \(server.name)")
             return false
@@ -626,6 +633,7 @@ public final class Client {
         switch message.command {
         case "JOIN": server.noteJoinSent(message)
         case "AWAY": server.awayMessage = message.param(0).flatMap { $0.isEmpty ? nil : $0 }
+        case "WHO", "WHOIS": if noting { noteQuery(message, server) }
         default: break
         }
         connection.send(message)

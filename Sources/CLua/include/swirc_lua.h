@@ -12,7 +12,8 @@ typedef struct lua_State lua_State;
 typedef struct swirc_lua swirc_lua;
 
 /* Runs a call a script made with the global function `host`. Its arguments are at 1 and up on the
- * stack. Returns how many results it pushed, or -1 with an error message on top. */
+ * stack. Returns how many results it pushed, or -1 with an error message on top. The message gets
+ * the script's file and line. */
 typedef int (*swirc_lua_host)(void *context, lua_State *L);
 
 enum {
@@ -32,7 +33,8 @@ void swirc_lua_close(swirc_lua *lua);
 /* The stack to use now: a coroutine's while one of its calls runs, else the main one. */
 lua_State *swirc_lua_stack(swirc_lua *lua);
 
-/* Compiles source text and pushes it as a function, or pushes an error message and returns false. */
+/* Compiles source text and pushes it as a function, or pushes an error message and returns false.
+ * `name` is "@" and a file name, or "=" and a name for code that errors shouldn't point to. */
 bool swirc_lua_load(swirc_lua *lua, const char *source, size_t length, const char *name);
 /* Calls the function below `arguments` values. Leaves its first result, or an error message and
  * returns false. The outermost call may use `seconds` of processor time. */

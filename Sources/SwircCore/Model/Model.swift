@@ -362,6 +362,8 @@ final class ChannelState {
     var syncing = false
     /// MODE was asked for since the last join.
     var modesRequested = false
+    /// WHO was sent for members without a host since the last join.
+    var hostsRequested = false
     private var sortedCache: [Member]?
     /// Counts member list changes, so relay front-ends hear about them. Every change to
     /// `members` calls `invalidateSort()`, which the nick list needs anyway.

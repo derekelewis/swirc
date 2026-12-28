@@ -202,6 +202,32 @@ public struct RelayConfig: Sendable, Equatable {
     }
 }
 
+public struct ScriptsConfig: Sendable, Equatable {
+    /// Scripts to load at start: names of files in the scripts folder, without `.lua`.
+    public var load: [String] = []
+    /// The settings of each script, from `[scripts.<name>]`. The script says which it has.
+    var values: [String: TOMLTable] = [:]
+    public init() {}
+}
+
+/// A setting a script declared with `swirc.setting`.
+struct ScriptSetting: Sendable, Equatable {
+    var script: String
+    var name: String
+    var kind: Setting.Kind
+    var defaultValue: TOMLValue
+    var help: String?
+
+    /// Whether `value` is of the kind the default is.
+    func accepts(_ value: TOMLValue) -> Bool {
+        switch (defaultValue, value) {
+        case (.string, .string), (.integer, .integer), (.boolean, .boolean): return true
+        case (.array, .array(let items)): return items.allSatisfy { if case .string = $0 { return true } else { return false } }
+        default: return false
+        }
+    }
+}
+
 public struct WindowConfig: Sendable, Equatable {
     public var name: String
     public var buffers: [String]
@@ -220,6 +246,9 @@ public struct Config: Sendable, Equatable {
     public var aliases: [String: String] = [:]
     /// `[[relay]]`: relays for other front-ends, such as a web app.
     public var relays: [RelayConfig] = []
+    public var scripts = ScriptsConfig()
+    /// What the scripts loaded so far declared, in no file, so that /set and /save know them.
+    var scriptSettings: [ScriptSetting] = []
     public var quitMessage = "swirc"
     /// Notes produced while loading (such as a world-readable file with passwords).
     public var warnings: [String] = []
@@ -329,6 +358,9 @@ public struct Config: Sendable, Equatable {
         if let aliases = try root.table("aliases") {
             config.aliases = try readAliases(aliases)
             try aliases.finish()
+        }
+        if let scripts = try root.table("scripts") {
+            config.scripts = try readScripts(scripts)
         }
         config.quitMessage = try root.string("quit_message") ?? config.quitMessage
 
@@ -452,6 +484,19 @@ public struct Config: Sendable, Equatable {
             try tokenTable.finish()
         }
         return relay
+    }
+
+    static func readScripts(_ table: TableReader) throws -> ScriptsConfig {
+        var scripts = ScriptsConfig()
+        scripts.load = try table.strings("load") ?? []
+        for name in scripts.load where !Script.isValidName(name) {
+            throw ConfigError("scripts.load: \"\(name)\" is not a script name (letters, digits, - and _, without .lua)")
+        }
+        for name in table.table.keys where name != "load" {
+            guard Script.isValidName(name) else { throw ConfigError("scripts.\(name): not a script name") }
+            scripts.values[name] = try table.table(name)?.table
+        }
+        return scripts
     }
 
     static func readAliases(_ table: TableReader) throws -> [String: String] {
@@ -616,6 +661,13 @@ public struct Config: Sendable, Equatable {
     # [aliases]
     # ns = "/msg NickServ $*"
     # slap = "/me slaps $0 around a bit with a large trout"
+
+    # Lua scripts: files in ~/.config/swirc/scripts, by name without .lua (see /help script).
+    # [scripts]
+    # load = ["rejoin"]
+    #
+    # [scripts.rejoin]           # a script's own settings; /set scripts lists them
+    # delay = 10
 
     # An ircII-style window that merges channels and queries from several servers.
     # [[windows]]

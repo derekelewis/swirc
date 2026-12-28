@@ -1,6 +1,7 @@
 import Foundation
 import IRCNetwork
 import IRCProtocol
+import LuaRuntime
 
 extension Client {
     // MARK: Connection events
@@ -44,6 +45,10 @@ extension Client {
         server.lag = nil
         server.registeredAt = nil
         server.cycling.removeAll()
+        defer {
+            dropQueries(server)
+            if wasConnected { tellScripts(.disconnect, server, time: nil, ["text": .string(reason)]) }
+        }
 
         let serverBuffer = BufferID.server(server.name)
         if let delay = reconnectIn {
@@ -96,12 +101,18 @@ extension Client {
             runPerform(server)
             autojoin(server)
             startNotify(server)
+            tellScripts(.connect, server, time: nil)
         case .pong:
             break
         case .loginRequired:
             break // The connection closes, and the "Disconnected" line gives the reason.
         case .message(let message):
             handle(message, server: server)
+            tellScripts(.raw, server, time: message.serverTime, [
+                "command": .string(message.command),
+                "params": .table(LuaTable(items: message.params.map { .string($0) })),
+                "user": message.source.map { scriptUser(server, $0) } ?? .nil,
+            ])
         }
     }
 
@@ -184,18 +195,26 @@ extension Client {
             channel.topicTime = time ?? environment.now()
             addLine(channelID(server, name), kind: .topic,
                     text: "\u{02}\(source.nick)\u{02} changed the topic of \(channel.name) to: \(message.param(1) ?? "")\u{0F}", time: time)
+            tellScripts(.topic, server, time: time, [
+                "channel": scriptChannel(server, channel.name), "user": scriptUser(server, source, in: channel),
+                "text": .string(message.param(1) ?? ""),
+            ])
         case "INVITE":
             guard let source = message.source, let target = message.param(0), let channel = message.param(1),
                   !isIgnored(source) else { return }
             if server.isMe(target) {
                 addLine(replyBuffer(for: server), kind: .info, text: "\u{02}\(source.nick)\u{02} invites you to \u{02}\(channel)\u{02}",
                         time: time, activity: .highlight)
+                tellScripts(.invite, server, time: time, [
+                    "channel": scriptChannel(server, channel), "user": scriptUser(server, source),
+                ])
             } else if server.channel(channel) != nil {
                 info(channelID(server, channel), "\(source.nick) invited \(target) to \(channel)", time: time)
             }
         case "AWAY":
             guard let source = message.source else { return }
             updateMembers(server, nick: source.nick) { $0.away = message.param(0) != nil }
+            tellScripts(.away, server, time: time, ["user": scriptUser(server, source), "text": LuaValue(message.param(0))])
         case "ACCOUNT":
             guard let source = message.source else { return }
             let account = message.param(0)
@@ -210,6 +229,7 @@ extension Client {
                 $0.user = message.param(0)
                 $0.host = message.param(1)
             }
+            tellScripts(.host, server, time: time, ["user": scriptUser(server, IRCSource(nick: source.nick))])
         case "ERROR":
             error(.server(server.name), "Server closed the link: \(message.params.last ?? "")")
         case "WALLOPS":
@@ -238,10 +258,13 @@ extension Client {
     }
 
     func isIgnored(_ source: IRCSource) -> Bool {
-        state.ignores.contains { mask in
-            if !mask.contains("!") && !mask.contains("@") { return Glob.match(mask, source.nick) }
-            return Glob.match(mask, source.description)
-        }
+        state.ignores.contains { Self.mask($0, matches: source) }
+    }
+
+    /// A mask is a nick or `nick!user@host`, with * and ? for any text and any character.
+    nonisolated static func mask(_ mask: String, matches source: IRCSource) -> Bool {
+        if !mask.contains("!") && !mask.contains("@") { return Glob.match(mask, source.nick) }
+        return Glob.match(mask, source.description)
     }
 
     func isHighlight(_ text: String, server: ServerState) -> Bool {
@@ -293,6 +316,18 @@ extension Client {
             body = ctcp.argument ?? ""
         }
         if own { body = Self.hidingPassword(in: body, to: target) }
+        // Scripts hear what others say; what the user sends goes through their "send" filters.
+        func scriptFields() -> [String: LuaValue] {
+            let channel = toChannel ? server.channel(target) : nil
+            var fields: [String: LuaValue] = ["user": scriptUser(server, source, in: channel), "text": .string(body)]
+            if toChannel { fields["channel"] = scriptChannel(server, channel?.name ?? target) }
+            if kind == .action { fields["action"] = .boolean(true) }
+            return fields
+        }
+        if !own {
+            guard let filtered = filterThroughScripts(isNotice ? .notice : .message, body, server, time: time, scriptFields()) else { return }
+            body = filtered
+        }
 
         let destination: BufferID
         let bufferName: String
@@ -348,6 +383,7 @@ extension Client {
                       title: toChannel ? "\(source.nick) in \(where_)" : "\(source.nick) (\(server.name))",
                       body: IRCFormatting.strip(body), reason: highlight ? .highlight : .private, line: lineID)
         }
+        if !own { tellScripts(isNotice ? .notice : .message, server, time: time, scriptFields()) }
     }
 
     /// Whether a private message from `nick`, who has no query here, may open one. After
@@ -449,7 +485,9 @@ extension Client {
                 }
             }
             channel.modesRequested = false
+            channel.hostsRequested = false
             requestModesForVisibleChannels()
+            tellScripts(.join, server, time: time, ["channel": scriptChannel(server, name), "user": scriptUser(server, source, in: channel)])
             return
         }
         guard let channel = server.channels[key] else { return }
@@ -459,6 +497,7 @@ extension Client {
         channel.invalidateSort()
         let userHost = source.userHost.map { " [\($0)]" } ?? ""
         addLine(id, kind: .join, text: "\u{02}\(source.nick)\u{02}\(userHost) has joined \(channel.name)", time: time)
+        tellScripts(.join, server, time: time, ["channel": scriptChannel(server, channel.name), "user": scriptUser(server, source, in: channel)])
     }
 
     func handlePart(_ message: IRCMessage, server: ServerState, time: Date?) {
@@ -467,6 +506,12 @@ extension Client {
         let id = BufferID.channel(server: server.name, name: key)
         guard let channel = server.channels[key] else { return }
         let reason = message.param(1).flatMap { $0.isEmpty ? nil : " [\($0)\u{0F}]" } ?? ""
+        let leaving = scriptUser(server, source, in: channel)
+        defer {
+            tellScripts(.part, server, time: time, [
+                "channel": scriptChannel(server, channel.name), "user": leaving, "text": LuaValue(message.param(1)),
+            ])
+        }
         if server.isMe(source.nick) {
             channel.joined = false
             if server.cycling.remove(key) != nil {
@@ -493,6 +538,13 @@ extension Client {
               let channel = server.channel(name) else { return }
         let id = channelID(server, name)
         let reason = message.param(2).map { " [\($0)\u{0F}]" } ?? ""
+        let kicked = scriptUser(server, IRCSource(nick: victim), in: channel)
+        defer {
+            tellScripts(.kick, server, time: time, [
+                "channel": scriptChannel(server, channel.name), "user": kicked, "by": scriptUser(server, source, in: channel),
+                "text": LuaValue(message.param(2)),
+            ])
+        }
         if server.isMe(victim) {
             channel.joined = false
             server.forgetChannel(name)
@@ -515,6 +567,8 @@ extension Client {
         let reason = message.param(0).map { " [\($0)\u{0F}]" } ?? ""
         let userHost = source.userHost.map { " [\($0)]" } ?? ""
         let text = "\u{02}\(source.nick)\u{02}\(userHost) has quit\(reason)"
+        let leaving = scriptUser(server, source)
+        let left = server.channels.values.filter { $0.members[key] != nil }.map { scriptChannel(server, $0.name) }
         for channel in server.channels.values where channel.members[key] != nil {
             channel.members.removeValue(forKey: key)
             channel.invalidateSort()
@@ -522,6 +576,9 @@ extension Client {
         }
         let query = queryID(server, source.nick)
         if buffers[query] != nil { addLine(query, kind: .quit, text: text, time: time) }
+        tellScripts(.quit, server, time: time, [
+            "user": leaving, "channels": .table(LuaTable(items: left)), "text": LuaValue(message.param(0)),
+        ])
     }
 
     func handleNick(_ message: IRCMessage, server: ServerState, time: Date?) {
@@ -552,6 +609,9 @@ extension Client {
             }
             addLine(newQuery, kind: .nick, text: text, time: time, bufferName: newNick)
         }
+        var renamed = source
+        renamed.nick = newNick
+        tellScripts(.nick, server, time: time, ["user": scriptUser(server, renamed), "old": .string(source.nick)])
     }
 
     func handleMode(_ message: IRCMessage, server: ServerState, time: Date?) {
@@ -598,6 +658,10 @@ extension Client {
         }
         channel.modes = flags
         addLine(channelID(server, target), kind: .mode, text: "mode/\(channel.name) [\(description)] by \u{02}\(setter)\u{02}", time: time)
+        tellScripts(.mode, server, time: time, [
+            "channel": scriptChannel(server, channel.name), "text": .string(description),
+            "user": scriptUser(server, message.source ?? IRCSource(nick: setter), in: channel),
+        ])
     }
 
     /// Asks for the modes of channels on screen once per join (MODE #channel -> 324), so the
@@ -634,6 +698,7 @@ extension Client {
         let trailing = params.last ?? ""
         let reply = replyBuffer(for: server)
         func p(_ i: Int) -> String { i < params.count ? params[i] : "" }
+        if takeQueryAnswer(message, server) { return }
 
         switch message.command {
         case "265" where params.count >= 4, "266" where params.count >= 4:
@@ -832,6 +897,7 @@ extension Client {
         guard let channel = server.channel(channelName) else { return }
         channel.receivingNames = false
         channel.invalidateSort()
+        requestMissingHosts(server)
         let key = server.fold(channelName)
         let id = channelID(server, channelName)
         let members = channel.sortedMembers(isupport: server.isupport)

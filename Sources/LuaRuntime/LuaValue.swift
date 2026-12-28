@@ -1,5 +1,5 @@
 /// A value passed between Swift and a Lua script.
-public enum LuaValue {
+public enum LuaValue: Sendable {
     case `nil`
     case boolean(Bool)
     case integer(Int64)
@@ -39,7 +39,7 @@ public enum LuaValue {
 }
 
 /// A copy of a Lua table: the items from 1 up, and the fields with text for keys.
-public struct LuaTable {
+public struct LuaTable: Sendable {
     public var items: [LuaValue]
     public var fields: [String: LuaValue]
 
@@ -64,7 +64,7 @@ public struct LuaError: Error, CustomStringConvertible, Equatable {
 }
 
 /// A function of a script, kept so that it can be called later.
-public final class LuaFunction {
+@MainActor public final class LuaFunction {
     let reference: Int32
     weak var state: LuaState?
 
@@ -73,5 +73,5 @@ public final class LuaFunction {
         self.state = state
     }
 
-    deinit { state?.release(reference) }
+    isolated deinit { state?.release(reference) }
 }

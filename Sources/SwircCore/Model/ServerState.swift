@@ -33,6 +33,8 @@ final class ServerState {
     /// Channels to join after the next registration, with keys: the configured ones, and every
     /// channel joined since, until it is parted or kicked from.
     var rejoin: [(name: String, key: String?)] = []
+    /// Keys of channels left since, so that a script can join one again after a kick.
+    var formerKeys: [String: String] = [:]
     /// Keys sent with a JOIN that has not been answered yet, by folded channel name.
     private var pendingKeys: [String: String] = [:]
     /// Channels /cycle is leaving to join again (folded names): their PART keeps the window.
@@ -62,6 +64,13 @@ final class ServerState {
     /// Where replies go after a relay front-end's command was sent here (WHOIS output, error
     /// numerics), until the TUI sends a command here or the time passes.
     var frontEndReplies: (target: BufferID, until: Date)?
+
+    /// WHO and WHOIS on their way, oldest first; see `takeQueryAnswer`.
+    var queries: [PendingQuery] = []
+    /// Channels (folded names) whose members' hosts scripts are waiting for.
+    var hostRequests: [String] = []
+    /// The wait before the next of those is sent.
+    var hostPause: Task<Void, Never>?
 
     init(config: ServerConfig, nick: String) {
         self.name = config.name
@@ -104,6 +113,7 @@ final class ServerState {
 
     /// We left a channel, or closed its window: don't rejoin it.
     func forgetChannel(_ name: String) {
+        formerKeys[fold(name)] = channelKey(name)
         rejoin.removeAll { fold($0.name) == fold(name) }
     }
 

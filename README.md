@@ -20,9 +20,10 @@ sequences (no curses) and talks to servers with SwiftNIO.
   notifications through the terminal (OSC 777, OSC 9 or the bell).
 - Plain-text logs, one file per channel or query per day.
 - irssi-style command aliases: `/alias a1 /msg $0 blah blah blah`, then `/a1 bob`.
+- [Lua scripts](docs/scripting.md) that react to events, change text, and add commands and settings.
 - Automatic reconnect with backoff, lag checks, and flood control.
 
-DCC, scripting and inline media are intentionally left out.
+DCC and inline media are intentionally left out.
 
 ## Installing
 
@@ -136,6 +137,9 @@ version = false             # true answers CTCP VERSION (it names swirc and your
 ns = "/msg NickServ $*"
 slap = "/me slaps $0 around a bit with a large trout"
 
+[scripts]                   # see Scripts below
+load = ["rejoin"]
+
 [[servers]]
 name = "libera"
 host = "irc.libera.chat"
@@ -231,6 +235,8 @@ and keeps the settings it has.
 
 - `[aliases]`, `[ui]`, `[notify]`, `[logging]`, `[ctcp]` and `quit_message` apply at once. Old lines take a
   new timestamp format, and a smaller `scrollback_lines` drops the oldest lines.
+- `[scripts]` applies at once too. Scripts added to `load` are loaded and ones taken out are unloaded; the
+  others keep running, and `/script reload` loads them again.
 - New `[[servers]]` are added, and connect if `autoconnect` is on. Channels added to a server's
   `channels` are joined straight away.
 - Other changes to a server, and to `[identity]`, are used the next time it connects, so nothing
@@ -348,6 +354,7 @@ your terminal.
 - `/alias [name [command]]`, `/unalias <name>` list, define and remove aliases (below).
 - `/set [setting [value]]` shows and changes settings, and `/save` writes the changes to the config
   file (see Changing settings while swirc runs).
+- `/script [list|load|unload|reload] [name]` manages Lua scripts (see Scripts).
 - `/reload` reads the config file again (see Reloading the config).
 - `/relay` lists the relays and the front-ends attached to them; `/relay kick <id>` disconnects
   one (see Relay).
@@ -370,7 +377,7 @@ were away, it sets your away message again.
 ### Aliases
 
 An alias is a name for one or more commands, with the words typed after it filled in. It is
-plain text substitution, as in irssi, not a scripting language.
+plain text substitution, as in irssi. For anything more, write a script (see Scripts).
 
 ```
 /alias a1 /msg $0 blah blah blah      then /a1 bob sends "blah blah blah" to bob
@@ -435,6 +442,28 @@ that person said as well as lines that mention them. The results are not logged.
 
 When the text has more than one word and the last is a number, the number is the count. The search
 covers what the window can scroll back to (`scrollback_lines`), not the log files.
+
+## Scripts
+
+swirc runs scripts written in Lua, which is built in. They live in `~/.config/swirc/scripts/`:
+
+```lua
+-- greet.lua
+swirc.command("greet", { usage = "<nick>", help = "Say hello" }, function(c)
+  if not (c.channel and c.args[1]) then return c:usage() end
+  c.channel:say("Hello, " .. c.args[1] .. "!")
+end)
+```
+
+`/script load greet` loads it, and `/greet bob` says hello. `/set scripts.load greet` and `/save` load it every time.
+`/script` lists scripts, and `/script unload` and `/script reload` take one out or load it again after you edit it.
+
+Scripts can also hear about joins, messages and everything else, change text before it is shown or sent, set
+timers, and have settings and saved data. [docs/scripting.md](docs/scripting.md) describes all of it. The API is
+experimental and may still change.
+
+A script can do anything you can, including reading your files and running programs, so load only ones you
+have read or trust. swirc comes with none and doesn't download any.
 
 ## Logs
 
