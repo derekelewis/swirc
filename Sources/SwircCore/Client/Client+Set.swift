@@ -2,8 +2,8 @@ import Foundation
 import TOML
 
 extension Client {
-    /// Settings changed with /set since the config file was read or saved.
-    var unsavedSettings: [(name: String, value: TOMLValue?)] { config.changes(since: savedConfig) }
+    /// What /set and /server changed since the config file was read or saved.
+    var unsavedChanges: ConfigChanges { config.changes(since: savedConfig) }
 
     /// `/set`, `/set <text>`, `/set <setting> <value>`, `/set -default <setting>`.
     func commandSet(_ arguments: String) {
@@ -36,7 +36,7 @@ extension Client {
             return
         }
         let changes = apply(new, reloading: false)
-        let unsaved = unsavedSettings.contains { $0.name == setting.name }
+        let unsaved = unsavedChanges.names.contains(setting.name)
         info(out, "\(setting.name) = \(config.setting(named: setting.name)?.shown ?? "")\(unsaved ? "  (/save to keep it)" : "")")
         // Other settings show at once. For these, say what waits for a reconnect.
         if ["servers", "identity"].contains(setting.path[0]) {
@@ -53,7 +53,7 @@ extension Client {
         }
         if name.hasPrefix("servers."), let server = serverOrder.first(where: { name.hasPrefix("servers.\($0.lowercased()).") }),
            !config.servers.contains(where: { $0.name.lowercased() == server.lowercased() }) {
-            return "\(server) is not in config.toml, so it has no settings to change."
+            return "\(server) has no settings yet. /server add \(server) gives it some."
         }
         return "No setting \(name). /set lists them."
     }
@@ -75,7 +75,7 @@ extension Client {
             info(out, "No server sets anything that matches \(text).")
             return
         }
-        let unsaved = Set(unsavedSettings.map(\.name))
+        let unsaved = unsavedChanges.names
         let width = found.map(\.name.count).max() ?? 0
         for setting in found {
             info(out, "\(CharWidthPad.pad(setting.name, width)) = \(setting.shown)\(unsaved.contains(setting.name) ? "  (not saved)" : "")")
@@ -85,27 +85,27 @@ extension Client {
         }
     }
 
-    /// `/save`: writes what /set changed to the config file.
+    /// `/save`: writes what /set and /server changed to the config file.
     func commandSave() {
         let out = outputBuffer
         guard let path = environment.configPath else {
             error(out, "There is no config file to save to.")
             return
         }
-        let changes = unsavedSettings
+        let changes = unsavedChanges
         guard !changes.isEmpty else {
-            info(out, "Nothing to save: no settings were changed with /set.")
+            info(out, "Nothing to save: no settings or servers were changed.")
             return
         }
         do {
             try Config.save(changes, path: path)
         } catch {
             self.error(out, "Not saved: \(error)")
-            info(out, "The settings stay in use until swirc quits.")
+            info(out, "The changes stay in use until swirc quits.")
             return
         }
         savedConfig = config
-        info(out, "Saved to \(path): \(changes.map(\.name).joined(separator: ", "))")
+        info(out, "Saved to \(path): \(changes.summary)")
         // A password may have gone into a file others can read.
         if let written = try? Config.load(path: path) {
             for warning in written.warnings where !config.warnings.contains(warning) { error(out, warning) }

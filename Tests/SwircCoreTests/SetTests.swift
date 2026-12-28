@@ -39,7 +39,7 @@ import Testing
     @Test func changesApplyAtOnceAndSaveKeepsTheRestOfTheFile() throws {
         let file = ConfigFile()
         let client = try makeClient(file)
-        #expect(run(client, "/save") == ["Nothing to save: no settings were changed with /set."])
+        #expect(run(client, "/save") == ["Nothing to save: no settings or servers were changed."])
 
         #expect(run(client, "/set ui.nicklist off") == ["ui.nicklist = off  (/save to keep it)"])
         #expect(!client.config.ui.nicklist)
@@ -138,7 +138,7 @@ import Testing
         _ = run(client, "/set -default ui.nicklist")
         #expect(client.config.ui.nicklist)
         _ = run(client, "/set ui.nicklist_width 20")
-        #expect(run(client, "/reload").contains("  Went back to the file for unsaved /set changes: ui.nicklist, ui.nicklist_width"))
+        #expect(run(client, "/reload").contains("  Went back to the file for unsaved changes: ui.nicklist, ui.nicklist_width"))
         #expect(!client.config.ui.nicklist)
         #expect(client.config.ui.nicklistWidth == 16)
 

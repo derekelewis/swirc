@@ -42,6 +42,56 @@ extension TOML {
         return text
     }
 
+    /// Adds a `[[array]]` table at the end of a document. Like `edit`, it leaves every other byte
+    /// as it was, and throws `TOMLEditError` when the result wouldn't be the old values and this one.
+    public static func append(_ table: TOMLTable, to array: String, in text: String) throws -> String {
+        var expected = try parse(text)
+        let failure = TOMLEditError(path: [array])
+        var items: [TOMLValue] = []
+        if let existing = expected[array] {
+            guard case .array(let tables) = existing else { throw failure }
+            items = tables
+        }
+        expected[array] = .array(items + [.table(table)])
+
+        let newline = text.utf8.contains(UInt8(ascii: "\r")) ? "\r\n" : "\n"
+        var edited = text
+        if let last = text.utf8.last {
+            if last != UInt8(ascii: "\n") { edited += newline }
+            edited += newline
+        }
+        edited += "[[\(quotedKey(array))]]" + newline
+        for (key, value) in table.entries { edited += "\(quotedKey(key)) = \(value.source)" + newline }
+        guard let result = try? parse(edited), result == expected else { throw failure }
+        return edited
+    }
+
+    /// Takes out the `[[array]]` table at `index`, counted from 0, from its header to its last
+    /// key. Comments before and after it stay, since they may be about something else.
+    public static func remove(_ index: Int, from array: String, in text: String) throws -> String {
+        let failure = TOMLEditError(path: [array, String(index)])
+        var parser = Parser(bytes: Array(text.utf8))
+        var expected = try parser.parseDocument()
+        guard case .array(var items)? = expected[array], items.indices.contains(index) else { throw failure }
+        items.remove(at: index)
+        expected[array] = items.isEmpty ? nil : .array(items)
+
+        let block = parser.statements.filter { $0.path.starts(with: [array, String(index)]) }
+        guard let first = block.first, let last = block.last, first.key == nil else { throw failure }
+        var bytes = parser.bytes
+        var start = first.lineStart
+        // Of the blank lines around it, one is enough.
+        let rest = bytes[last.end...].prefix { $0 != UInt8(ascii: "\n") }
+        if rest.allSatisfy({ [0x20, 0x09, 0x0D].contains($0) }), start > 0 {
+            let previous = (bytes[..<(start - 1)].lastIndex(of: UInt8(ascii: "\n")) ?? -1) + 1
+            if bytes[previous..<start].allSatisfy({ [0x20, 0x09, 0x0D, 0x0A].contains($0) }) { start = previous }
+        }
+        bytes.removeSubrange(start..<last.end)
+        let edited = String(decoding: bytes, as: UTF8.self)
+        guard let result = try? parse(edited), result == expected else { throw failure }
+        return edited
+    }
+
     private static func editOne(_ text: String, _ path: [String], _ value: TOMLValue?) throws -> String {
         var parser = Parser(bytes: Array(text.utf8))
         _ = try parser.parseDocument()

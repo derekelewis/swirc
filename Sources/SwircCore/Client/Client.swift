@@ -138,7 +138,7 @@ public final class Client {
         info(.status, "swirc \(swircVersion). Type /help for commands; Alt-1..9 switch windows; /quit exits.")
         for warning in config.warnings { error(.status, warning) }
         if config.servers.isEmpty {
-            info(.status, "No servers configured. Use /connect irc.example.net to connect, or run swirc --sample-config for a config file template.")
+            info(.status, "No servers configured. Use /connect irc.example.net to connect, /server add irc.example.net to set one up, or run swirc --sample-config for a config file template.")
         }
 
         for serverConfig in config.servers {
@@ -161,6 +161,27 @@ public final class Client {
         if statusWindow.server == nil { statusWindow.server = serverConfig.name }
         server.rejoin = serverConfig.autojoin
         return server
+    }
+
+    /// Quits a server and closes its windows.
+    func removeServer(_ server: ServerState) {
+        // The new connection of a server added again under this name must not hear from this one.
+        server.eventTask?.cancel()
+        server.isonTask?.cancel()
+        if let connection = server.connection {
+            disconnect(server, message: nil)
+            Task {
+                try? await Task.sleep(for: .seconds(2.5)) // time for the QUIT to go out
+                connection.shutdown()
+            }
+        }
+        servers[server.name] = nil
+        serverOrder.removeAll { $0 == server.name }
+        for window in windows where window.server == server.name { window.server = nil }
+        statusWindow.server = statusWindow.server ?? serverOrder.first
+        for id in buffers.keys.filter({ $0.server == server.name }) { removeBuffer(id) }
+        noteVisibleWindows()
+        requestRender()
     }
 
     /// Sends QUIT to every server and waits briefly for the links to close.

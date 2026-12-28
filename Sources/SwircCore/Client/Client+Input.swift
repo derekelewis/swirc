@@ -490,8 +490,10 @@ extension Client {
 
         if firstWord == "/set" { return settingCandidates(for: word, line: line) }
 
+        if firstWord == "/server" { return serverCandidates(for: word, line: line) }
+
         // Server names after server commands.
-        if ["/connect", "/server", "/disconnect", "/reconnect"].contains(firstWord) {
+        if ["/connect", "/disconnect", "/reconnect"].contains(firstWord) {
             return serverOrder.filter { $0.lowercased().hasPrefix(word.lowercased()) }
         }
         // /window add patterns: complete buffer descriptions.

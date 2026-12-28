@@ -23,23 +23,23 @@ extension Client {
             return
         }
         for warning in loaded.warnings { self.error(out, warning) }
-        let dropped = unsavedSettings.map(\.name)
+        let dropped = unsavedChanges
         var changes = apply(loaded)
         savedConfig = loaded
-        if !dropped.isEmpty { changes.append("Went back to the file for unsaved /set changes: \(dropped.joined(separator: ", "))") }
+        if !dropped.isEmpty { changes.append("Went back to the file for unsaved changes: \(dropped.summary)") }
         info(out, changes.isEmpty ? "Reloaded \(path): nothing changed." : "Reloaded \(path):")
         for change in changes { info(out, "  " + change) }
     }
 
     /// Switches to `new` and applies it to what is running. Returns what changed, for the user.
-    /// /set uses it too, with `reloading` false: secrets and relays that did not change are then
-    /// left alone, and so are `[[windows]]` the user closed.
+    /// /set and /server use it too, with `reloading` false: secrets and relays that did not change
+    /// are then left alone, and so are `[[windows]]` the user closed. An added server doesn't connect.
     ///
     /// - Aliases, `[ui]`, `[notify]`, `[logging]`, `[ctcp]` and `quit_message` apply at once.
     /// - New servers are added (and connect if `autoconnect` is set). A changed server keeps
     ///   its connection; the new settings are used when it reconnects. Channels added to a
     ///   server's `channels` are joined now if it is connected.
-    /// - Servers taken out of the file stay until `/disconnect`; new `[[windows]]` are created
+    /// - Servers taken out of the file stay until `/server remove`; new `[[windows]]` are created
     ///   and windows that already exist are left as they are.
     @discardableResult
     func apply(_ new: Config, reloading: Bool = true) -> [String] {
@@ -100,6 +100,7 @@ extension Client {
                 changes += update(server, to: serverConfig, previousConfig: old, reloading: reloading)
             } else {
                 let server = addServer(serverConfig)
+                guard reloading else { continue }
                 if serverConfig.autoconnect {
                     connect(server)
                     changes.append("Added server \(server.name), connecting")
@@ -109,12 +110,12 @@ extension Client {
             }
         }
         let kept = Set(new.servers.map { $0.name.lowercased() })
-        for removed in old.servers where !kept.contains(removed.name.lowercased()) {
+        for removed in old.servers where reloading && !kept.contains(removed.name.lowercased()) {
             guard let server = servers[removed.name] else { continue }
             if server.connection != nil, server.status != .disconnected {
-                changes.append("\(server.name) is no longer in the config file; it stays connected until /disconnect \(server.name)")
+                changes.append("\(server.name) is not in the config file; it stays connected until /disconnect \(server.name)")
             } else {
-                changes.append("\(server.name) is no longer in the config file; it stays in /servers until swirc restarts")
+                changes.append("\(server.name) is not in the config file; /server remove \(server.name) closes its windows")
             }
         }
 

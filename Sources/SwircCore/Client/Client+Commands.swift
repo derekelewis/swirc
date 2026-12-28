@@ -10,9 +10,10 @@ struct CommandHelp {
 extension Client {
     static let commandHelp: [CommandHelp] = [
         CommandHelp(names: ["help"], usage: "/help [command]", summary: "List commands, or explain one"),
-        CommandHelp(names: ["connect", "server"], usage: "/connect [name | host [port] [-tls|-notls]]", summary: "Connect to a configured server or a new host"),
+        CommandHelp(names: ["connect"], usage: "/connect [name | host [port] [-tls|-notls]]", summary: "Connect to a configured server or a new host"),
         CommandHelp(names: ["disconnect"], usage: "/disconnect [server] [message]", summary: "Quit a server and stop reconnecting"),
         CommandHelp(names: ["reconnect"], usage: "/reconnect [server]", summary: "Reconnect to a server"),
+        CommandHelp(names: ["server"], usage: "/server add|modify|remove|list", summary: "Set up servers (see /help server); /server <host> is /connect"),
         CommandHelp(names: ["servers"], usage: "/servers", summary: "Show servers and their state"),
         CommandHelp(names: ["join", "j"], usage: "/join [-here] #channel[,#other] [key]", summary: "Join channels; -here shows them in this window"),
         CommandHelp(names: ["part", "leave"], usage: "/part [#channel] [reason]", summary: "Leave a channel"),
@@ -49,7 +50,7 @@ extension Client {
         CommandHelp(names: ["alias"], usage: "/alias [name [command]]", summary: "List aliases or define one (see /help alias)"),
         CommandHelp(names: ["unalias"], usage: "/unalias <name...>", summary: "Remove aliases"),
         CommandHelp(names: ["set"], usage: "/set [setting [value]]", summary: "Show or change settings (see /help set)"),
-        CommandHelp(names: ["save"], usage: "/save", summary: "Write settings changed with /set to config.toml"),
+        CommandHelp(names: ["save"], usage: "/save", summary: "Write what /set and /server changed to config.toml"),
         CommandHelp(names: ["reload"], usage: "/reload", summary: "Read config.toml again and apply the changes (see /help reload)"),
         CommandHelp(names: ["relay"], usage: "/relay [kick <client id>]", summary: "Show relays and the front-ends attached to them, or disconnect one"),
         CommandHelp(names: ["quit", "exit"], usage: "/quit [message]", summary: "Quit all servers and exit"),
@@ -176,8 +177,10 @@ extension Client {
         switch name {
         case "help":
             showHelp(words.first)
-        case "connect", "server":
+        case "connect":
             commandConnect(words)
+        case "server":
+            commandServer(words, args)
         case "disconnect":
             if let first = words.first, let named = servers[first] {
                 disconnect(named, message: words.count > 1 ? words.dropFirst().joined(separator: " ") : nil)
@@ -192,19 +195,7 @@ extension Client {
             }
             connect(target)
         case "servers":
-            if serverOrder.isEmpty { info(out, "No servers.") }
-            for name in serverOrder {
-                guard let s = servers[name] else { continue }
-                let state: String
-                switch s.status {
-                case .connected: state = "connected as \(s.nick)\(s.secure ? " (TLS)" : "")"
-                case .connecting: state = "connecting"
-                case .registering: state = "registering"
-                case .disconnected: state = "disconnected"
-                case .waitingToReconnect(let at): state = "reconnecting in \(max(0, Int(at.timeIntervalSince(environment.now()))))s"
-                }
-                info(out, "\u{02}\(name)\u{02} \(s.config.host):\(s.config.port) — \(state)")
-            }
+            listServers()
         case "join", "j":
             let here = words.first?.lowercased() == "-here"
             let joinWords = here ? Array(words.dropFirst()) : words
@@ -496,9 +487,25 @@ extension Client {
                     "New [[servers]] are added and connect if autoconnect is set. Channels added to a server's",
                     "  channels are joined now. Other server changes and [identity] apply when it reconnects",
                     "  (/reconnect <server>), so no connection is dropped. Servers taken out of the file stay",
-                    "  until you /disconnect them. New [[windows]] are created; existing windows are left alone.",
+                    "  until you /server remove them. New [[windows]] are created; existing windows are left alone.",
                     "If the file has an error, nothing changes. /alias, /notify and /ignore changes are kept;",
-                    "  /set changes you did not /save are dropped.",
+                    "  /set and /server changes you did not /save are dropped.",
+                ] { info(out, line) }
+            }
+            if topic == "server" {
+                for line in [
+                    "/server add [name] <host> [port] [-tls|-notls] [-noauto]",
+                    "                                     set up a server; -noauto: don't connect when swirc starts",
+                    "/server add <name>                   keep a server you reached with /connect",
+                    "/server modify <name>                show what is set for a server",
+                    "/server modify <name> <setting> <value>",
+                    "                                     change it, such as nick, host, port or channels (/help set)",
+                    "/server modify <name> -default <setting>",
+                    "/server remove <name>                disconnect, close its windows and forget it",
+                    "/server list                         show servers and their state, like /servers",
+                    "/server <name or host>               the same as /connect",
+                    "/save keeps the changes for next time; /reload goes back to the file.",
+                    "TLS is used unless the port is 6667 or you say -notls.",
                 ] { info(out, line) }
             }
             if topic == "set" || topic == "save" {
@@ -511,7 +518,7 @@ extension Client {
                     "On and off values are on or off. A list is words separated by spaces, with quotes around one that has",
                     "  a space in it: /set servers.libera.channels #swift \"#secret key\". \"\" is an empty value.",
                     "Connection settings, such as a nick or host, are used the next time the server connects (/reconnect <server>).",
-                    "/reload drops changes you did not save. /notify and /alias change the notify list and aliases.",
+                    "/reload drops changes you did not save. /server adds and removes servers. /notify and /alias change the notify list and aliases.",
                 ] { info(out, line) }
             }
             if topic == "lastlog" {
@@ -585,7 +592,7 @@ extension Client {
             }
             i += 1
         }
-        let useTLS = tls ?? (port.map { $0 != 6667 } ?? true)
+        let useTLS = tls ?? Self.usesTLS(port: port)
         var serverName = name ?? Self.shortName(for: first)
         var suffix = 2
         while servers[serverName] != nil { serverName = "\(name ?? Self.shortName(for: first))\(suffix)"; suffix += 1 }

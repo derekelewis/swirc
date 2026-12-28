@@ -126,6 +126,24 @@ struct Setting {
     }
 }
 
+/// What /set and /server changed since the config file was read or saved.
+struct ConfigChanges {
+    /// Settings with the value to write; nil takes one out.
+    var settings: [(name: String, value: TOMLValue?)] = []
+    var added: [(name: String, table: TOMLTable)] = []
+    /// Names of servers.
+    var removed: [String] = []
+    /// Every setting that isn't in the file as it is now, those of added servers included.
+    var names: Set<String> = []
+
+    var isEmpty: Bool { settings.isEmpty && added.isEmpty && removed.isEmpty }
+
+    /// For the user, without values.
+    var summary: String {
+        (settings.map(\.name) + added.map { "\($0.name) (added)" } + removed.map { "\($0) (removed)" }).joined(separator: ", ")
+    }
+}
+
 extension Config {
     /// Every setting /set knows, with its value here. Lists that have commands of their own
     /// (aliases, the notify list), `[[windows]]` and `[[relay]]` are not among them.
@@ -212,31 +230,79 @@ extension Config {
             for other in setting.otherPasswordForms { _ = changed.set(nil, at: other) }
         }
         guard changed.set(value, at: setting.path) else { throw ConfigError("\(setting.name) can't be changed here") }
+        return try reading(changed, serverNames: servers.map(\.name))
+    }
+
+    /// This config with a server added after the others. `table` holds what a `[[servers]]` table would.
+    func adding(server name: String, _ table: TOMLTable) throws -> Config {
+        var changed = document
+        changed["servers"] = .array(serverTables + [.table(table)])
+        return try reading(changed, serverNames: servers.map(\.name) + [name])
+    }
+
+    /// This config without the server at `index`.
+    func removingServer(at index: Int) throws -> Config {
+        var tables = serverTables
+        var names = servers.map(\.name)
+        tables.remove(at: index)
+        names.remove(at: index)
+        var changed = document
+        changed["servers"] = tables.isEmpty ? nil : .array(tables)
+        return try reading(changed, serverNames: names)
+    }
+
+    private var serverTables: [TOMLValue] {
+        guard case .array(let tables)? = document["servers"] else { return [] }
+        return tables
+    }
+
+    /// Reads a changed document. Errors name a server as /set does, not by its place in the file.
+    private func reading(_ changed: TOMLTable, serverNames: [String]) throws -> Config {
         do {
             var config = try Config.read(changed)
             config.warnings = warnings
             return config
         } catch let error as ConfigError {
-            // Name the server as /set does, not by its place in the file.
             var message = error.message
-            for (index, server) in servers.enumerated() {
-                message = message.replacingOccurrences(of: "servers[\(index)]", with: "servers.\(server.name)")
+            for (index, name) in serverNames.enumerated() {
+                message = message.replacingOccurrences(of: "servers[\(index)]", with: "servers.\(name)")
             }
             throw ConfigError(message)
         }
     }
 
-    /// Settings whose value in the file would be different from `saved`'s, with the value to write.
-    func changes(since saved: Config) -> [(name: String, value: TOMLValue?)] {
-        settings.compactMap { setting in
-            let value = document.value(at: setting.path)
-            return value == saved.document.value(at: setting.path) ? nil : (setting.name, value)
+    /// What to write so that the file `saved` came from holds this config. Servers are told apart
+    /// by name, since adding and removing them changes their places.
+    func changes(since saved: Config) -> ConfigChanges {
+        var changes = ConfigChanges()
+        func place(_ name: String, in config: Config) -> Int? {
+            config.servers.firstIndex { $0.name.lowercased() == name.lowercased() }
         }
+        for setting in settings {
+            let value = document.value(at: setting.path)
+            var savedPath = setting.path
+            if setting.path[0] == "servers", let index = Int(setting.path[1]) {
+                guard let savedIndex = place(servers[index].name, in: saved) else {
+                    if value != nil { changes.names.insert(setting.name) }
+                    continue
+                }
+                savedPath[1] = String(savedIndex)
+            }
+            if value != saved.document.value(at: savedPath) {
+                changes.settings.append((setting.name, value))
+                changes.names.insert(setting.name)
+            }
+        }
+        for (server, table) in zip(servers, serverTables) where place(server.name, in: saved) == nil {
+            if case .table(let table) = table { changes.added.append((server.name, table)) }
+        }
+        changes.removed = saved.servers.map(\.name).filter { place($0, in: self) == nil }
+        return changes
     }
 
     /// Writes `changes` to the config file at `path`, which may have been edited since it was
     /// read, and leaves the rest of it as it is. A missing file is made, readable only by the user.
-    static func save(_ changes: [(name: String, value: TOMLValue?)], path: String) throws {
+    static func save(_ changes: ConfigChanges, path: String) throws {
         // Through a symlink, so a config kept in a dotfiles folder stays there.
         let url = URL(fileURLWithPath: expandPath(path)).resolvingSymlinksInPath()
         let manager = FileManager.default
@@ -250,28 +316,39 @@ extension Config {
         }
         let fileName = url.lastPathComponent
         let onDisk = try parse(text, fileName: fileName)
-        let edits = try changes.map { change in
+        let edits = try changes.settings.map { change in
             guard let setting = onDisk.setting(named: change.name) else {
                 throw ConfigError("\(change.name): that server is no longer in \(fileName)")
             }
             return (path: setting.path, value: change.value)
         }
+        for server in changes.added where onDisk.servers.contains(where: { $0.name.lowercased() == server.name.lowercased() }) {
+            throw ConfigError("\(server.name) was added to \(fileName) since it was read; /reload uses that one")
+        }
+        let removed = Set(changes.removed.map { $0.lowercased() })
         // New values first, so that one replacing another form of a password lands next to it.
-        let edited: String
         do {
-            edited = try TOML.edit(text, edits.filter { $0.value != nil } + edits.filter { $0.value == nil })
+            text = try TOML.edit(text, edits.filter { $0.value != nil } + edits.filter { $0.value == nil })
+            // From the last one up, so that the places of the others hold.
+            for (index, server) in onDisk.servers.enumerated().reversed() where removed.contains(server.name.lowercased()) {
+                text = try TOML.remove(index, from: "servers", in: text)
+            }
+            for server in changes.added { text = try TOML.append(server.table, to: "servers", in: text) }
         } catch let error as TOMLEditError {
-            let name = onDisk.settings.first { $0.path == error.path }?.name ?? error.path.joined(separator: ".")
+            var name = onDisk.settings.first { $0.path == error.path }?.name ?? error.path.joined(separator: ".")
+            if error.path.count == 2, error.path[0] == "servers", let index = Int(error.path[1]) {
+                name = "servers.\(onDisk.servers[index].name)"
+            }
             throw ConfigError("can't change \(name) in \(fileName) as it is written; change it there by hand")
         }
-        _ = try parse(edited, fileName: fileName)
+        _ = try parse(text, fileName: fileName)
 
         if exists {
             // Moved into place whole, with the permissions the file had.
             let mode = try manager.attributesOfItem(atPath: url.path)[.posixPermissions]
             let temporary = url.deletingLastPathComponent().appendingPathComponent(".\(fileName).\(UUID().uuidString)")
             do {
-                try writePrivately(edited, to: temporary)
+                try writePrivately(text, to: temporary)
                 try manager.setAttributes([.posixPermissions: mode ?? 0o600], ofItemAtPath: temporary.path)
                 _ = try manager.replaceItemAt(url, withItemAt: temporary)
             } catch {
@@ -281,7 +358,7 @@ extension Config {
         } else {
             try? manager.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
                                          attributes: [.posixPermissions: 0o700])
-            try writePrivately(edited, to: url)
+            try writePrivately(text, to: url)
         }
     }
 

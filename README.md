@@ -85,7 +85,7 @@ live in `POSIX.swift`.
 ## Configuration
 
 swirc reads `$XDG_CONFIG_HOME/swirc/config.toml`, which is usually `~/.config/swirc/config.toml`.
-Without a config file it starts with defaults and you can `/connect` by hand.
+Without a config file it starts with defaults and you can `/connect` by hand, or set up servers with `/server add` and `/save`.
 
 ```sh
 mkdir -p ~/.config/swirc
@@ -197,7 +197,32 @@ else alone. A list you changed goes on one line. If it can't make a change safel
 leaves the file as it was. Until you `/save`, changes last until swirc quits or you `/reload`.
 
 `/set` doesn't change aliases or the notify list, which have `/alias` and `/notify`, or
-`[[windows]]` and `[[relay]]`, and it doesn't add servers: edit the file and `/reload` for those.
+`[[windows]]` and `[[relay]]`: edit the file and `/reload` for those.
+
+### Adding, changing and removing servers
+
+`/server` sets up servers without editing the file. As with `/set`, changes work at once and
+`/save` keeps them for next time.
+
+```
+/server add irc.libera.chat               named libera, on port 6697 with TLS
+/server add work irc.example.net 6667     a name of your own; port 6667 means no TLS (or say -tls, -notls)
+/server add libera                        keep a server you reached with /connect
+/server modify libera                     list what is set for libera
+/server modify libera nick othernick      change a setting, the same as /set servers.libera.nick
+/server modify libera channels #swift #irc
+/server modify libera sasl_password_command security find-generic-password -s libera -w
+/server remove libera
+/server list                              the same as /servers
+```
+
+Adding a server doesn't connect to it, so you can set a nick or a login first; then `/connect libera`.
+It connects by itself when swirc starts, unless you add it with `-noauto`. Everything a `[[servers]]`
+table can hold works after `/server modify <name>`, and `Tab` completes it.
+
+`/server remove` disconnects, closes the server's windows and, once you `/save`, takes its table out of
+the config file, but leaves comments around it. Until then `/reload` brings it back. Logs are kept.
+`/server` with a name or a host is still the same as `/connect`.
 
 ### Reloading the config
 
@@ -211,9 +236,9 @@ and keeps the settings it has.
 - Other changes to a server, and to `[identity]`, are used the next time it connects, so nothing
   is dropped: `/reconnect <server>` to use them now. Secrets given as `*_password_command` are
   read again for a server whose connection settings changed or whose SASL login failed.
-- A server taken out of the file stays until you `/disconnect` it. New `[[windows]]` are created;
+- A server taken out of the file stays until you `/server remove` it. New `[[windows]]` are created;
   windows you already have are left alone.
-- `/alias`, `/notify` and `/ignore` changes in `state.json` still apply on top. `/set` changes you
+- `/alias`, `/notify` and `/ignore` changes in `state.json` still apply on top. `/set` and `/server` changes you
   did not `/save` are dropped.
 
 SIGHUP still means the terminal went away, so swirc quits on it rather than reloading.
@@ -305,6 +330,7 @@ your terminal.
 - `/connect <name>` connects to a configured server; `/connect irc.example.net 6697` connects
   to any server (`-notls` for plain text). While swirc waits to reconnect, `/connect` tries at
   once. `/disconnect`, `/reconnect`, `/servers`.
+- `/server add|modify|remove|list` sets up servers (see Adding, changing and removing servers).
 - `/join [-here]`, `/part`, `/cycle`, `/topic`, `/names`, `/invite`, `/kick`, `/ban`, `/unban`,
   `/kickban`, `/op`, `/deop`, `/voice`, `/devoice`, `/mode`.
 - `/msg`, `/query`, `/me`, `/notice`, `/ctcp`, `/say`.
