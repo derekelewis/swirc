@@ -71,9 +71,18 @@ the user is already looking at. Floods collapse into one line that says so.
 - [relay-protocol.md](relay-protocol.md) is a contract. Add to it freely; don't change what a
   message already means. Its examples are tested.
 
+## Scripts
+
+- [scripting.md](scripting.md) is the reference. The API is small, and every addition is a promise.
+- Handlers get one table with named fields, so that adding a field breaks nothing.
+- Give scripts objects and methods. Text a stranger chose should never have to be pasted into a command.
+- A script's commands and settings work like swirc's own: `/help`, completion, `/set`, the relay.
+- A mistake in a script stops that handler, says where it was, and leaves swirc running.
+- Scripts are trusted, like the config file. Limits on them are for accidents.
+
 ## The code
 
-- **Layers point one way.** `IRCProtocol` and `TOML` do no I/O. `IRCNetwork`, `TerminalUI`
+- **Layers point one way.** `IRCProtocol` and `TOML` do no I/O. `IRCNetwork`, `TerminalUI`, `LuaRuntime`
   and `RelayServer` don't know about the client. `SwircCore` ties them together.
 - **One owner for state.** The client's state lives on the main actor. Network code sends it events.
 - **Drawing is a function of state.** `draw(into:)` fills a grid and the renderer sends the difference.
@@ -88,7 +97,8 @@ the user is already looking at. Floods collapse into one line that says so.
 
 ### Dependencies
 
-swirc depends on swift-nio, swift-nio-ssl and swift-argument-parser, all from Apple. A new one needs
+swirc depends on swift-nio, swift-nio-ssl and swift-argument-parser, all from Apple, and on Lua, whose
+source is in `Sources/CLua`. A new one needs
 the maintainer's agreement first, and a reason that covers these:
 
 - What it does is hard to get right, such as TLS, and isn't in the standard library or Foundation.

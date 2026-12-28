@@ -22,13 +22,15 @@ basic or a rough edge.
   network, and not much else.
 - **The everyday tools.** Nick list, a channel list you can sort and filter, logs, search,
   completion and aliases.
+- **Bend to your habits.** Lua scripts can react, change text and add commands, for what only some
+  people need. swirc is complete without any.
 - **Follow you to other screens.** The relay lets a web app or another front-end share the running
   client. The terminal is complete without it.
 
 ## What it won't do
 
 - **DCC**, or file transfer of any kind.
-- **Scripting and plugins.** Aliases are text substitution and stay that way.
+- **A plugin ecosystem.** There is no script repository, installer or bundled scripts.
 - **Embeds**: no inline images, link previews or fetching of URLs people post.
 - **A graphical interface.** Front-ends are separate projects that speak the relay protocol.
 - **A bouncer or a daemon.** The relay belongs to a swirc you are running.
@@ -67,7 +69,7 @@ Say yes when most of these hold:
 - It isn't on the list above of things swirc won't do.
 
 A setting is for real differences in taste or circumstance. It is not a way to avoid choosing a good
-default, and each one is there for good. If an alias can do the job, it doesn't need a command.
+default, and each one is there for good. If an alias or a short script can do the job, it doesn't need a command.
 
 Small fixes and rough edges come before new features. A crash, a lost message, text sent to the
 wrong place or a dropped connection that doesn't come back comes before everything else.
