@@ -199,7 +199,7 @@ import Testing
         client.type("/reload")
         report = texts(client, after: before)
         #expect(report.contains("  test: new connection settings apply when it reconnects (/reconnect test)"))
-        #expect(report.contains("  second is no longer in the config file; it stays connected until /disconnect second"))
+        #expect(report.contains("  second is not in the config file; it stays connected until /disconnect second"))
         #expect(client.servers["test"]?.status == .connected)
         #expect(client.servers["second"]?.status == .connected)
         #expect(client.config.resolvedIdentity(for: client.servers["test"]!.config).realname == "New Name")

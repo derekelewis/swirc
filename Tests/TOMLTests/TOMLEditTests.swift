@@ -66,4 +66,22 @@ import Testing
         #expect(throws: TOMLEditError.self) { try TOML.edit("ui = { a = 1 }\n", [(["ui", "a"], nil)]) }
         #expect(throws: TOMLEditError.self) { try TOML.edit("ui = 3\n", [(["ui", "a"], .integer(2))]) }
     }
+
+    @Test func addsAndRemovesArrayTables() throws {
+        let table = TOMLTable([("name", .string("c")), ("port", .integer(1))])
+        let added = try TOML.append(table, to: "servers", in: document)
+        #expect(added == document + "\n\n[[servers]]\nname = \"c\"\nport = 1\n")
+        #expect(try TOML.remove(2, from: "servers", in: added) == document + "\n")
+        #expect(try TOML.append(table, to: "servers", in: "") == "[[servers]]\nname = \"c\"\nport = 1\n")
+        #expect(try TOML.append(table, to: "servers", in: "a = 1\r\n") == "a = 1\r\n\r\n[[servers]]\r\nname = \"c\"\r\nport = 1\r\n")
+
+        // The comment about b stays, and so does one after the last key.
+        #expect(try TOML.remove(0, from: "servers", in: document) == document.replacing(
+            "[[servers]]\nname = \"a\"\nchannels = [\n  \"#one\", # first\n  \"#two\",\n]\n", with: ""))
+        #expect(try TOML.remove(0, from: "s", in: "[[s]]\na = 1\n# b = 2\n\n# next\n[t]\n") == "# b = 2\n\n# next\n[t]\n")
+        #expect(try TOML.remove(0, from: "s", in: "[r]\n\n[[s]]\na = 1\n\n[t]\n") == "[r]\n\n[t]\n")
+        #expect(throws: TOMLEditError.self) { try TOML.append(table, to: "s", in: "s = []\n") }
+        #expect(throws: TOMLEditError.self) { try TOML.remove(0, from: "s", in: "s = [{ a = 1 }]\n") }
+        #expect(throws: TOMLEditError.self) { try TOML.remove(1, from: "s", in: "[[s]]\n") }
+    }
 }
