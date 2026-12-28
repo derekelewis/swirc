@@ -93,6 +93,11 @@ extension Client {
             error(out, "\(existing.name) is set up already, for \(existing.host). Change it with /server modify \(existing.name), or give this one another name: /server add <name> <host>")
             return
         }
+        // The same name for another network would move the running server, channels and all, to the new host.
+        if let other = running(name), other.config.host.lowercased() != host.lowercased() {
+            error(out, "\(other.name) is a server you are using already, at \(other.config.host). Give this one another name: /server add <name> <host>")
+            return
+        }
 
         let useTLS = tls ?? Self.usesTLS(port: port)
         let server = ServerConfig(name: name, host: host, port: port, tls: useTLS)

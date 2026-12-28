@@ -177,6 +177,11 @@ import Testing
         #expect(await eventually { client.servers["test"]?.status == .connected })
         let connection = client.servers["test"]?.connection
         #expect(client.config.servers.isEmpty)
+        // Another network can't take its name, typed or made from the host.
+        #expect(run(client, "/server add test irc.example.net").first?.hasPrefix("test is a server you are using already") == true)
+        #expect(run(client, "/server add irc.test.net").first?.hasPrefix("test is a server you are using already") == true)
+        #expect(client.config.servers.isEmpty)
+        #expect(client.servers["test"]?.config.host == "127.0.0.1")
         client.type("/server add test")
         #expect(client.servers["test"]?.connection === connection)
         #expect(client.config.servers.first?.port == server.port)
