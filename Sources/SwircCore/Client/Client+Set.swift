@@ -79,6 +79,7 @@ extension Client {
         let width = found.map(\.name.count).max() ?? 0
         for setting in found {
             info(out, "\(CharWidthPad.pad(setting.name, width)) = \(setting.shown)\(unsaved.contains(setting.name) ? "  (not saved)" : "")")
+            if let help = setting.help, !exact.isEmpty { info(out, "  " + help) }
         }
         if text.isEmpty {
             for server in config.servers { info(out, "/set servers.\(server.name) lists the settings of \(server.name)") }

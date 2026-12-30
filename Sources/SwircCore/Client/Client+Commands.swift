@@ -51,6 +51,7 @@ extension Client {
         CommandHelp(names: ["unalias"], usage: "/unalias <name...>", summary: "Remove aliases"),
         CommandHelp(names: ["set"], usage: "/set [setting [value]]", summary: "Show or change settings (see /help set)"),
         CommandHelp(names: ["save"], usage: "/save", summary: "Write what /set and /server changed to config.toml"),
+        CommandHelp(names: ["script"], usage: "/script [list|load|unload|reload] [name]", summary: "Show or manage Lua scripts (see /help script)"),
         CommandHelp(names: ["reload"], usage: "/reload", summary: "Read config.toml again and apply the changes (see /help reload)"),
         CommandHelp(names: ["relay"], usage: "/relay [kick <client id>]", summary: "Show relays and the front-ends attached to them, or disconnect one"),
         CommandHelp(names: ["quit", "exit"], usage: "/quit [message]", summary: "Quit all servers and exit"),
@@ -107,12 +108,15 @@ extension Client {
         return nil
     }
 
-    func say(_ text: String, to target: BufferID, action: Bool = false, notice: Bool = false) {
+    /// Sends text to a channel or query and shows it. `filtered` is false for text that scripts
+    /// send, which skips their "send" filters.
+    func say(_ text: String, to target: BufferID, action: Bool = false, notice: Bool = false, filtered: Bool = true) {
         guard let serverName = target.server, let server = servers[serverName], let buffer = buffers[target] else { return }
         if let problem = sendProblem(target) {
             error(target, problem)
             return
         }
+        guard let text = filtered ? filterSent(text, to: buffer.name, server, action: action) : text else { return }
         var prefix = ""
         if case .channel = target, let member = server.channel(buffer.name)?.members[server.fold(server.nick)] {
             prefix = member.highestPrefix
@@ -123,6 +127,37 @@ extension Client {
             send(server, IRCMessage(notice ? "NOTICE" : "PRIVMSG", buffer.name, payload))
             addLine(target, kind: action ? .action : (notice ? .notice : .message), nick: server.nick, prefix: prefix,
                     text: Self.hidingPassword(in: chunk, to: buffer.name), own: true)
+        }
+    }
+
+    /// What scripts' "send" filters make of text the user sends, or nil when one drops it.
+    func filterSent(_ text: String, to target: String, _ server: ServerState, action: Bool = false) -> String? {
+        filterThroughScripts(.send, text, server, time: nil, [
+            server.isupport.isChannel(target) ? "channel" : "user":
+                server.isupport.isChannel(target) ? scriptChannel(server, target) : scriptUser(server, IRCSource(nick: target)),
+            "action": action ? .boolean(true) : .nil,
+        ])
+    }
+
+    /// Sends text to someone without a window of their own, and shows it in `output`.
+    func sendWithoutWindow(_ text: String, to target: String, _ server: ServerState, notice: Bool = false, output: BufferID) {
+        for chunk in MessageSplitter.split(text, maxBytes: server.messageBudget(target: target)) {
+            guard send(server, IRCMessage(notice ? "NOTICE" : "PRIVMSG", target, chunk)) else { return }
+            let shown = Self.hidingPassword(in: chunk, to: target)
+            addLine(output, kind: .info, text: notice ? "→ -\(target)- \(shown)" : "→ *\(target)* \(shown)")
+        }
+    }
+
+    /// Gives or takes operator status or voice (`op`, `deop`, `voice`, `devoice`), several nicks to a line.
+    func changeMembership(_ server: ServerState, _ channel: String, _ change: String, _ nicks: [String]) {
+        let sign = change.hasPrefix("de") ? "-" : "+"
+        let letter = change.hasSuffix("op") ? "o" : "v"
+        let perLine = Int(server.isupport.tokens["MODES"] ?? "") ?? 3
+        var remaining = nicks[...]
+        while !remaining.isEmpty {
+            let batch = remaining.prefix(max(1, perLine))
+            remaining = remaining.dropFirst(batch.count)
+            send(server, IRCMessage(command: "MODE", params: [channel, sign + String(repeating: letter, count: batch.count)] + batch))
         }
     }
 
@@ -280,10 +315,8 @@ extension Client {
             if buffers[id] != nil {
                 say(text, to: id)
             } else {
-                for chunk in MessageSplitter.split(text, maxBytes: server.messageBudget(target: target)) {
-                    guard send(server, IRCMessage("PRIVMSG", target, chunk)) else { return }
-                    addLine(out, kind: .info, text: "→ *\(target)* \(Self.hidingPassword(in: chunk, to: target))")
-                }
+                guard let text = filterSent(text, to: target, server) else { return }
+                sendWithoutWindow(text, to: target, server, output: out)
             }
         case "query", "q":
             guard let server = needServer(), let nick = words.first else { error(out, "Usage: /query <nick> [text]"); return }
@@ -302,8 +335,8 @@ extension Client {
         case "notice":
             guard let server = needServer(), words.count >= 2 else { error(out, "Usage: /notice <target> <text>"); return }
             let text = String(args.dropFirst(words[0].count).drop { $0 == " " })
-            guard send(server, IRCMessage("NOTICE", words[0], text)) else { return }
-            addLine(out, kind: .info, text: "→ -\(words[0])- \(Self.hidingPassword(in: text, to: words[0]))")
+            guard let text = filterSent(text, to: words[0], server) else { return }
+            sendWithoutWindow(text, to: words[0], server, notice: true, output: out)
         case "ctcp":
             guard let server = needServer(), words.count >= 2 else { error(out, "Usage: /ctcp <target> <command> [args]"); return }
             let argument = words.count > 2 ? words.dropFirst(2).joined(separator: " ") : nil
@@ -349,15 +382,7 @@ extension Client {
             }
         case "op", "deop", "voice", "devoice":
             guard let (server, channel) = needChannel(), !words.isEmpty else { error(out, "Usage: /\(name) <nicks...>"); return }
-            let sign = name.hasPrefix("de") ? "-" : "+"
-            let letter = name.hasSuffix("op") ? "o" : "v"
-            let perLine = Int(server.isupport.tokens["MODES"] ?? "") ?? 3
-            var remaining = words[...]
-            while !remaining.isEmpty {
-                let batch = remaining.prefix(max(1, perLine))
-                remaining = remaining.dropFirst(batch.count)
-                send(server, IRCMessage(command: "MODE", params: [channel, sign + String(repeating: letter, count: batch.count)] + batch))
-            }
+            changeMembership(server, channel, name, words)
         case "kick", "k":
             guard let (server, channel) = needChannel(), let nick = words.first else { error(out, "Usage: /kick <nick> [reason]"); return }
             let reason = words.dropFirst().joined(separator: " ")
@@ -422,12 +447,15 @@ extension Client {
             commandSave()
         case "reload":
             commandReload()
+        case "script":
+            commandScript(words)
         case "relay":
             commandRelay(words)
         case "quit", "exit":
             quitMessage = args.isEmpty ? nil : args
             environment.quit(0)
         default:
+            if runScriptCommand(name, arguments: args, words: words, server: server) { return }
             error(out, "Unknown command /\(name). Type /help for a list.")
         }
     }
@@ -458,7 +486,7 @@ extension Client {
             if let alias {
                 info(out, "/\(topic) is an alias for: \(alias)")
             }
-            guard let entry = Self.commandHelp.first(where: { $0.names.contains(topic) }) else {
+            guard let entry = Self.commandHelp.first(where: { $0.names.contains(topic) }) ?? scripts.commands[topic]?.help else {
                 if alias == nil { error(out, "No help for \(topic)") }
                 return
             }
@@ -483,13 +511,25 @@ extension Client {
             }
             if topic == "reload" {
                 for line in [
-                    "Applied at once: [aliases], [ui], [notify], [logging] and quit_message.",
+                    "Applied at once: [aliases], [ui], [notify], [logging], [scripts] and quit_message.",
                     "New [[servers]] are added and connect if autoconnect is set. Channels added to a server's",
                     "  channels are joined now. Other server changes and [identity] apply when it reconnects",
                     "  (/reconnect <server>), so no connection is dropped. Servers taken out of the file stay",
                     "  until you /server remove them. New [[windows]] are created; existing windows are left alone.",
                     "If the file has an error, nothing changes. /alias, /notify and /ignore changes are kept;",
                     "  /set and /server changes you did not /save are dropped.",
+                ] { info(out, line) }
+            }
+            if topic == "script" {
+                for line in [
+                    "/script                      list the scripts that are loaded and the ones that aren't",
+                    "/script load <name>          load a script: the file <name>.lua in \(scriptFolder ?? "the scripts folder")",
+                    "/script unload <name>        take a script out, with its commands and everything else it added",
+                    "/script reload [name]        load a script again after changing it, or all of them",
+                    "/set scripts.load <names>    load these whenever swirc starts (/save keeps it)",
+                    "/set scripts.<name>          show a script's settings",
+                    "Scripts can read your files and run programs, so load only ones you trust.",
+                    "docs/scripting.md describes how to write them.",
                 ] { info(out, line) }
             }
             if topic == "server" {
@@ -563,6 +603,13 @@ extension Client {
         info(out, "      Ctrl-X cycle targets in a merged window, PgUp/PgDn scroll, Esc back to the bottom, Tab completes,")
         info(out, "      Shift-PgUp/PgDn or the mouse wheel over the nick list scroll the nick list,")
         info(out, "      Ctrl-B/C/_/]/V/O insert bold/color/underline/italic/reverse/reset, Ctrl-Z suspends, Ctrl-L redraws.")
+        if !scripts.commands.isEmpty {
+            info(out, "Commands of scripts:")
+            for name in scripts.commands.keys.sorted() {
+                guard let help = scripts.commands[name]?.help else { continue }
+                info(out, "  \(CharWidthPad.pad(help.usage, 44)) \(help.summary)")
+            }
+        }
         let aliasNames = aliases.keys.sorted()
         if !aliasNames.isEmpty {
             info(out, "Aliases: " + aliasNames.map { "/" + $0 }.joined(separator: ", ") + " (/alias shows what they run)")

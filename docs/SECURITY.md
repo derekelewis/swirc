@@ -41,6 +41,8 @@ These are out of scope. Code that only helps here is cost without benefit.
   keychain items, and replace the binary.
 - **You.** The config file, `/quote`, aliases, `perform` and `*_command` settings do what they
   say, `/bin/sh` included. They are features, not injection holes.
+- **A script you loaded.** Scripts are files you put in your config folder, and run as you, without a
+  sandbox. The time limit on them is for accidents.
 - **Someone you gave a `full` relay token.** It means "everything I can do at the terminal".
 - **A proxy, tunnel or VPN you set up.** If you put one in front of a relay, you decide what it lets in.
 - **The IRC network itself.** Operators can read, drop and forge messages. swirc has no
@@ -77,6 +79,9 @@ These earn their place. Don't weaken them without saying so in the pull request.
   letters. In logs, `LogWriter.terminalSafe` writes them as symbols, so `cat` and `tail` are safe.
   `notificationText` cleans what goes into notification sequences. New output paths need the same.
 - **IRC text can't become a command.** Aliases expand only what you typed. Incoming text is never run.
+  Scripts get it as values, and act through functions that take values.
+- **Lua's errors never jump over Swift code.** Everything in Lua that can fail runs inside a protected
+  call in `swirc_lua.c`. Lua is C, so this and its source are outside the compiler's memory checks.
 - **One message in is one line out.** CR, LF and NUL are stripped from outgoing messages
   (`IRCMessage.serialized`).
 - **Names from IRC can't pick a path.** `LogWriter.component` makes each one a single safe folder name.

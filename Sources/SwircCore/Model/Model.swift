@@ -358,10 +358,14 @@ final class ChannelState {
     var joined = false
     /// NAMES replies after joining replace the member list; this tracks a refresh in progress.
     var receivingNames = false
+    /// The members before that refresh.
+    var membersBeforeNames: [String: Member] = [:]
     /// Set from our JOIN until the first end of NAMES.
     var syncing = false
     /// MODE was asked for since the last join.
     var modesRequested = false
+    /// WHO was sent for members without a host since the last join.
+    var hostsRequested = false
     private var sortedCache: [Member]?
     /// Counts member list changes, so relay front-ends hear about them. Every change to
     /// `members` calls `invalidateSort()`, which the nick list needs anyway.

@@ -678,8 +678,9 @@ A request past the scope closes the connection with 4003. `/reload` can change a
 scope; front-ends logged in with it are then closed with 4003 and log in again.
 
 A `full` token can do anything the person at the terminal can, `/quote` and `/quit`
-included, but never run a shell command: swirc runs one only for a `*_command` secret in
-`config.toml`, and nothing over the relay can change that file.
+included. It can't run a shell command of its own: swirc runs those only for a `*_command` secret in
+`config.toml`. It can use the commands of loaded Lua scripts, which do whatever the script does, and
+`/script load` one that is already in the scripts folder.
 
 ## History and the log files
 

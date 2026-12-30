@@ -14,7 +14,7 @@ extension Client {
             error(out, "No config file at \(path). Run swirc --sample-config for a template.")
             return
         }
-        let loaded: Config
+        var loaded: Config
         do {
             loaded = try Config.load(path: path)
         } catch {
@@ -22,6 +22,7 @@ extension Client {
             info(out, "Fix the file and /reload again; the current settings stay in use.")
             return
         }
+        loaded.scriptSettings = config.scriptSettings
         for warning in loaded.warnings { self.error(out, warning) }
         let dropped = unsavedChanges
         var changes = apply(loaded)
@@ -35,7 +36,7 @@ extension Client {
     /// /set and /server use it too, with `reloading` false: secrets and relays that did not change
     /// are then left alone, and so are `[[windows]]` the user closed. An added server doesn't connect.
     ///
-    /// - Aliases, `[ui]`, `[notify]`, `[logging]`, `[ctcp]` and `quit_message` apply at once.
+    /// - Aliases, `[ui]`, `[notify]`, `[logging]`, `[ctcp]`, `[scripts]` and `quit_message` apply at once.
     /// - New servers are added (and connect if `autoconnect` is set). A changed server keeps
     ///   its connection; the new settings are used when it reconnects. Channels added to a
     ///   server's `channels` are joined now if it is connected.
@@ -93,6 +94,8 @@ extension Client {
         if new.quitMessage != old.quitMessage {
             changes.append("Quit message: \(new.quitMessage)")
         }
+
+        if new.scripts != old.scripts { changes += applyScripts(new.scripts, replacing: old.scripts) }
 
         for serverConfig in new.servers {
             let key = serverConfig.name.lowercased()

@@ -466,7 +466,7 @@ extension Client {
         guard !word.isEmpty else { return [] }
         if atStart, word.hasPrefix("/") {
             let prefix = word.dropFirst().lowercased()
-            let names = Set(Self.commandNames).union(aliases.keys).sorted()
+            let names = Set(Self.commandNames).union(aliases.keys).union(scripts.commands.keys).sorted()
             return names.filter { $0.hasPrefix(prefix) }.map { "/" + $0 }
         }
         let firstWord = line.split(separator: " ").first.map { $0.lowercased() } ?? ""
@@ -489,6 +489,8 @@ extension Client {
         }
 
         if firstWord == "/set" { return settingCandidates(for: word, line: line) }
+
+        if firstWord == "/script" { return scriptCandidates(for: word, line: line) }
 
         if firstWord == "/server" { return serverCandidates(for: word, line: line) }
 

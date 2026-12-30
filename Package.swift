@@ -63,10 +63,22 @@ let package = Package(
             swiftSettings: memorySafety
         ),
 
+        // Lua's own source, and the C functions between it and Swift. See Sources/CLua/README.md.
+        .target(
+            name: "CLua",
+            exclude: ["README.md", "LICENSE"],
+            // popen and the like. LUA_USE_DLOPEN stays off: a statically linked swirc can't load C
+            // modules, and scripts should work the same everywhere.
+            cSettings: [.define("LUA_USE_POSIX")]
+        ),
+
+        // Runs Lua code and passes values between it and Swift.
+        .target(name: "LuaRuntime", dependencies: ["CLua"], swiftSettings: memorySafety),
+
         // The client: config, model, windows, commands, views, notify, logging.
         .target(
             name: "SwircCore",
-            dependencies: ["TOML", "IRCProtocol", "IRCNetwork", "TerminalUI", "RelayProtocol", "RelayServer"],
+            dependencies: ["TOML", "IRCProtocol", "IRCNetwork", "TerminalUI", "LuaRuntime", "RelayProtocol", "RelayServer"],
             swiftSettings: memorySafety
         ),
 
@@ -103,6 +115,7 @@ let package = Package(
             ],
             swiftSettings: memorySafety
         ),
+        .testTarget(name: "LuaRuntimeTests", dependencies: ["LuaRuntime"], swiftSettings: memorySafety),
         .testTarget(name: "TerminalUITests", dependencies: ["TerminalUI"], swiftSettings: memorySafety),
         .testTarget(
             name: "RelayServerTests",

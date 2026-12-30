@@ -123,8 +123,8 @@ jobs:
             echo "  - ICU, as bundled with Foundation: Unicode License v3, https://github.com/unicode-org/icu/blob/main/LICENSE"
             echo "  - musl libc: MIT, https://git.musl-libc.org/cgit/musl/tree/COPYRIGHT"
             echo
-            echo "Swift packages, with their license and notice files in full:"
-            for file in $(find .build/checkouts -type f \( -iname 'LICENSE*' -o -iname 'NOTICE*' \) -not -path '*/.git/*' | sort); do
+            echo "Lua and Swift packages, with their license and notice files in full:"
+            for file in $(find Sources/CLua .build/checkouts -type f \( -iname 'LICENSE*' -o -iname 'NOTICE*' \) -not -path '*/.git/*' | sort); do
               echo
               echo "================================================================================"
               echo "${file#.build/checkouts/}"
@@ -242,9 +242,9 @@ jobs:
           # The licenses of everything linked into the binary besides swirc itself. The Swift
           # libraries aren't: they are part of macOS.
           {
-            echo "swirc is statically linked with the Swift packages below. Their license and"
+            echo "swirc is statically linked with Lua and the Swift packages below. Their license and"
             echo "notice files follow in full."
-            find .build/checkouts -type f \( -iname 'LICENSE*' -o -iname 'NOTICE*' \) -not -path '*/.git/*' | sort | while read -r file; do
+            find Sources/CLua .build/checkouts -type f \( -iname 'LICENSE*' -o -iname 'NOTICE*' \) -not -path '*/.git/*' | sort | while read -r file; do
               echo
               echo "================================================================================"
               echo "${file#.build/checkouts/}"
